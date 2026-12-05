@@ -9,7 +9,7 @@ import { holds } from '../src/lib/permissions'
 import { navigate } from '../src/lib/router'
 import { me, schema } from '../src/lib/session'
 import { Toast } from '../src/ui/Toast'
-import { collection, json, SALT, signIn } from './fixtures'
+import { collection, json, SALT, signIn, watchRequests } from './fixtures'
 
 const user = (id: string, extra: Partial<User> = {}): User => ({
   id,
@@ -40,6 +40,8 @@ const roles = [
 let fetchMock: ReturnType<typeof vi.fn>
 let users: User[]
 let reply: (url: string, init: RequestInit) => Response | undefined
+/** Resolves once the request has reached the stub (see `watchRequests`). */
+let arrived: ReturnType<typeof watchRequests>['arrived']
 
 const sent = (method: string, path: string) =>
   fetchMock.mock.calls
@@ -71,7 +73,9 @@ beforeEach(async () => {
     }
     return json(404, { error: { code: 'not_found', message: 'x' } })
   })
-  vi.stubGlobal('fetch', fetchMock)
+  const watched = watchRequests(fetchMock)
+  vi.stubGlobal('fetch', watched.fetch)
+  arrived = watched.arrived
   signIn(['*'], {
     collections: [
       collection('projects', { fields: [] }),
@@ -148,7 +152,9 @@ describe('users', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /^Editor/ }))
     fireEvent.click(screen.getByRole('checkbox', { name: /^Sales/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Add user' }))
-    await waitFor(() => expect(sent('POST', '/users')).toHaveLength(1))
+    // Sent after two key derivations.
+    await arrived('POST', '/api/v1/users')
+    expect(sent('POST', '/users')).toHaveLength(1)
     const body = sent('POST', '/users')[0]
     expect(body).toMatchObject({
       email: 'an@riverside.example',
@@ -194,6 +200,7 @@ describe('users', () => {
     })
     fireEvent.click(screen.getByRole('checkbox', { name: /^Viewer/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Add user' }))
+    await arrived('POST', '/api/v1/users')
     expect(await screen.findByText('Another user already has this email.')).toBeTruthy()
   })
 
@@ -265,7 +272,9 @@ describe('users', () => {
       target: { value: 'current-password-1' },
     })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reset password' }))
-    await waitFor(() => expect(sent('PATCH', '/users/u2')).toHaveLength(1))
+    // Sent after two key derivations.
+    await arrived('PATCH', '/api/v1/users/u2')
+    expect(sent('PATCH', '/users/u2')).toHaveLength(1)
     const body = sent('PATCH', '/users/u2')[0]
     expect(Object.keys(body).sort()).toEqual(['credential', 'currentKey'])
     expect(body.credential.salt).toHaveLength(22)
@@ -519,6 +528,7 @@ describe('error mapping and request bodies', () => {
     })
     fireEvent.click(screen.getByRole('checkbox', { name: /^Viewer/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Add user' }))
+    await arrived('POST', '/api/v1/users')
     const email = await screen.findByText('Enter a valid email address.')
     expect(email.closest('.field')?.querySelector('input')?.getAttribute('aria-invalid')).toBe(
       'true',
@@ -542,6 +552,7 @@ describe('error mapping and request bodies', () => {
     })
     fireEvent.click(screen.getByRole('checkbox', { name: /^Viewer/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Add user' }))
+    await arrived('POST', '/api/v1/users')
     const wrong = await screen.findByText('That isn’t your current password.')
     expect(wrong.closest('.field')?.querySelector('input')?.getAttribute('aria-invalid')).toBe(
       'true',

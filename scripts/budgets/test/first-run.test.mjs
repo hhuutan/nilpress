@@ -7,12 +7,15 @@ import { firstRunSummary, measureFirstRun, runChild, warmUpProblems } from '../f
 
 describe('first-run measurement', () => {
   test('measures a first request in a fresh process', { timeout: 120_000 }, async () => {
-    const a = await measureFirstRun('page.notFound', { runs: 1 })
+    // One sample of a ~1 ms request is noise on a shared runner (0.56 ms vs 1.93 ms seen), so each
+    // side is the least disturbed of several fresh processes (jsFirstMs is their minimum).
+    const a = await measureFirstRun('page.notFound', { runs: 5 })
     assert.ok(a.jsFirstMs > 0, `jsFirstMs ${a.jsFirstMs}`)
     assert.ok(a.startupWarmMs > 0, `startupWarmMs ${a.startupWarmMs}`)
-    // A second call measures in a process of its own, so its request is a first one too: a
-    // process reused warm would answer it in a fraction of the time.
-    const b = await measureFirstRun('page.notFound', { runs: 1 })
+    // A second call measures in processes of its own, so its requests are first ones too: a
+    // process reused warm would answer them in a fraction of the time.
+    const b = await measureFirstRun('page.notFound', { runs: 5 })
+    assert.equal(b.samples.length, 5)
     const ratio = b.jsFirstMs / a.jsFirstMs
     assert.ok(ratio > 1 / 3 && ratio < 3, `${a.jsFirstMs} ms, then ${b.jsFirstMs} ms`)
   })

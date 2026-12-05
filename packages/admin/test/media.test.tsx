@@ -182,6 +182,8 @@ beforeEach(async () => {
 })
 afterEach(() => {
   cleanup()
+  // A batch of media ids still queued would go out after the stub is gone, to the network.
+  sharedMediaIndex.reset()
   vi.unstubAllGlobals()
   vi.useRealTimers()
   schema.value = null

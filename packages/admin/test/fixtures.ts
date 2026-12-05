@@ -1,4 +1,5 @@
 import type { AdminBootstrap, AdminCollection, AdminForm, AdminSchema } from '@nilpress/core/shared'
+import type { vi } from 'vitest'
 import { bootstrap, me, passwordSalt, schema } from '../src/lib/session'
 
 /** The salt of every test user's password (16 bytes, base64url). */
@@ -88,3 +89,35 @@ export const json = (status: number, body: unknown) =>
 /** The reply of `POST /auth/salt`. */
 export const saltReply = () =>
   json(200, { salt: SALT, iterations: 600000, algorithm: 'pbkdf2-sha256' })
+
+type Fetch = (url: string, init?: RequestInit) => Promise<Response>
+
+/**
+ * Wraps a fetch stub (whose implementation a test may still change) and tells when a request
+ * arrives: `arrived('POST', '/api/v1/users')` resolves once that request has reached the stub,
+ * at once if it already has (`n`: the n-th such request). For a request sent after a key
+ * derivation (PBKDF2, 600,000 iterations): how long that takes depends on the machine, and on a
+ * loaded runner it outlasts the 1 s of a `waitFor` or `findBy`.
+ */
+export function watchRequests(stub: Fetch | ReturnType<typeof vi.fn>): {
+  fetch: Fetch
+  arrived: (method: string, url: string, n?: number) => Promise<void>
+} {
+  const seen: string[] = []
+  let waiting: { key: string; n: number; done: () => void }[] = []
+  const count = (key: string) => seen.filter((k) => k === key).length
+  return {
+    fetch: (url, init) => {
+      seen.push(`${init?.method ?? 'GET'} ${url}`)
+      const ready = waiting.filter((w) => count(w.key) >= w.n)
+      waiting = waiting.filter((w) => !ready.includes(w))
+      for (const w of ready) w.done()
+      return (stub as Fetch)(url, init)
+    },
+    arrived: (method, url, n = 1) => {
+      const key = `${method} ${url}`
+      if (count(key) >= n) return Promise.resolve()
+      return new Promise((done) => waiting.push({ key, n, done }))
+    },
+  }
+}
