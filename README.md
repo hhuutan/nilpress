@@ -6,6 +6,11 @@ Nilpress is an open-source CMS framework that runs entirely on Cloudflare: Worke
 
 The name: *nil* (zero) + *press* (publishing).
 
+## Releases
+
+- **Latest:** [0.1.0-beta.1](https://github.com/hhuutan/nilpress/releases/tag/v0.1.0-beta.1), a pre-release published on npm under the `next` tag. Release notes: [CHANGELOG.md](CHANGELOG.md).
+- **All releases:** [GitHub Releases](https://github.com/hhuutan/nilpress/releases) and the npm packages [`nilpress`](https://www.npmjs.com/package/nilpress), [`create-nilpress`](https://www.npmjs.com/package/create-nilpress) and [`@nilpress/core`](https://www.npmjs.com/package/@nilpress/core).
+
 ## Why Nilpress
 
 - **Light on every request.** Pages are rendered once, served from the edge cache, and purged precisely when content is published. Editors publish and the page updates within seconds, with no rebuild.
