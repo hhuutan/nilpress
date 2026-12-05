@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-beta.1 (unreleased)
+## 0.1.0-beta.1 (2026-12-05)
 
 The first release of Nilpress, an open-source CMS that runs on Cloudflare Workers, D1 and R2, on
 the free plan.
