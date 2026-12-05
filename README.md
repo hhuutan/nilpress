@@ -1,5 +1,11 @@
 # Nilpress
 
+[![license MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![npm next](https://img.shields.io/npm/v/nilpress/next?label=npm%40next)](https://www.npmjs.com/package/nilpress?activeTab=versions)
+[![CI](https://github.com/hhuutan/nilpress/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hhuutan/nilpress/actions/workflows/ci.yml)
+[![Release](https://github.com/hhuutan/nilpress/actions/workflows/release.yml/badge.svg)](https://github.com/hhuutan/nilpress/actions/workflows/release.yml)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](#contributing)
+
 **Static speed. Live publishing. Zero hosting cost.**
 
 Nilpress is an open-source CMS framework that runs entirely on Cloudflare: Workers, D1, R2 and the CDN cache. It is built to make the most of Cloudflare's free plan, and to grow onto the paid plan when a site needs more, without a rewrite.
