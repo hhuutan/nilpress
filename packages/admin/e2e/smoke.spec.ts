@@ -392,7 +392,8 @@ test('6. theme options: the first save changes the home page', async () => {
 
 test('7. a redirect', async () => {
   await page.goto('/admin/settings/redirects')
-  await page.getByRole('button', { name: 'Add redirect' }).click()
+  // The empty state renders a second "Add redirect" once the list loads empty; the header's is always there.
+  await page.locator('header').getByRole('button', { name: 'Add redirect' }).click()
   const from = `/old-shed-${run}`
   await page.getByLabel('From').fill(from)
   await page.getByRole('textbox', { name: 'To', exact: true }).fill('/projects')
