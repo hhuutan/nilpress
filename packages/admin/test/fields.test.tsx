@@ -554,7 +554,8 @@ describe('relation picker', () => {
 
   it('debounces search 300 ms, sends q for a searchable target and reads drafts with edit rights', async () => {
     setup({ searchable: true }, ['categories.update'])
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    // Only the test moves the clock: real time, however slow the runner, must not count.
+    vi.useFakeTimers()
     const emit = vi.fn()
     render(<Form fields={[rel]} emit={emit} />)
     const box = screen.getByRole('combobox')
