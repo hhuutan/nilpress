@@ -60,21 +60,40 @@ interface SiteOptions {
   searchHits?: number
 }
 
+/** Where the fake tail signals it is up (FAKE_TAIL_READY_URL); not a request of the suite. */
+const TAIL_READY_PATH = '/__fake-tail-ready'
+
 /**
  * A fake Nilpress site: one published `services` entry, ticketed media uploads (a ticket, a
  * 204 per PUT, an item per complete), the cache purge, and 200 for everything else.
+ *
+ * It answers the cache purge only once the fake tail has signalled (TAIL_READY_PATH) that it
+ * runs. The suite starts the tail just before its first round, and a round starts with the
+ * purge; with the waits scaled to 0, nothing else gives the tail, a fresh Node process, time to
+ * start before the suite sends, or stops it. A tail stopped before it is up has logged nothing
+ * and written no event. (A real run waits 10 s for wrangler tail, which in JSON format prints
+ * no sign that it is connected.)
  */
 async function fakeSite(opts: SiteOptions = {}) {
   const seen: Seen[] = []
   let media = 0
   let uploads = 0
   let formRequests = 0
+  let tailUp = () => {}
+  const tailReady = new Promise<void>((done) => {
+    tailUp = done
+  })
   const server = createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => chunks.push(chunk))
-    req.on('end', () => {
+    req.on('end', async () => {
       const path = req.url ?? ''
       const method = req.method ?? ''
+      if (method === 'POST' && path === TAIL_READY_PATH) {
+        tailUp()
+        res.writeHead(204)
+        return res.end()
+      }
       seen.push({
         method,
         path,
@@ -82,6 +101,7 @@ async function fakeSite(opts: SiteOptions = {}) {
         body: Buffer.concat(chunks).toString('utf8'),
         time: now(),
       })
+      if (method === 'POST' && path === '/api/v1/system/cache/purge') await tailReady
       const reply = (status: number, body?: unknown, headers: Record<string, string> = {}) => {
         res.writeHead(status, { 'content-type': 'application/json', ...headers })
         res.end(body === undefined ? undefined : JSON.stringify(body))
@@ -236,6 +256,7 @@ async function suite(
       ...fw.env,
       NILPRESS_TOKEN: 'np_secret',
       FAKE_TAIL_FILE: tailFile,
+      FAKE_TAIL_READY_URL: `${s.url}${TAIL_READY_PATH}`,
       NILPRESS_BENCH_WAIT_SCALE: '0',
       ...opts.env,
     },
@@ -454,10 +475,7 @@ describe('bench --suite free', () => {
   })
 
   it('--fresh none deploys nothing', async () => {
-    // No deploy gives the tail time to start: the suite's own wait does (10 s × 0.02).
-    const { calls, site } = await suite(['--rounds', '2', '--fresh', 'none', '--yes'], {
-      env: { NILPRESS_BENCH_WAIT_SCALE: '0.02' },
-    })
+    const { calls, site } = await suite(['--rounds', '2', '--fresh', 'none', '--yes'])
     expect(calls.filter((c) => c.argv[0] === 'deploy')).toEqual([])
     expect(calls.filter((c) => c.argv[0] === 'tail')).toHaveLength(1)
     expect(site.seen.filter((x) => x.headers['x-nilpress-bench'] !== undefined)).toHaveLength(8)

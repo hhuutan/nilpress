@@ -8,7 +8,9 @@
 //   `argv` is a prefix of the call's arguments answers it. Without a match: exit 0, no output,
 //   except for these two commands:
 //   - `deploy` prints `Worker Startup Time: <FAKE_STARTUP_MS, default 12> ms` and a version id;
-//   - `tail` writes the events of FAKE_TAIL_FILE (if set), then runs until SIGTERM.
+//   - `tail` writes the events of FAKE_TAIL_FILE (if set), then runs until SIGTERM. Once its
+//     events are written and SIGTERM is handled, it POSTs to FAKE_TAIL_READY_URL (if set): a
+//     signal sent before then would kill it before it logs its call or writes its events.
 // Every log line also has the fake's `pid` and the `time` it started (ms, sub-ms precision).
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs'
@@ -64,6 +66,11 @@ if (argv[0] === 'tail' && !responses.some((r) => isPrefix(r.argv ?? []))) {
   // Like wrangler tail: runs until it is stopped.
   process.on('SIGTERM', () => process.exit(0))
   setInterval(() => {}, 60_000)
+  const ready = process.env.FAKE_TAIL_READY_URL
+  if (ready) {
+    // A failed signal leaves the test waiting on it: say why, then go on like a tail.
+    fetch(ready, { method: 'POST' }).catch((e) => process.stderr.write(`fake tail: ${e}\n`))
+  }
 }
 
 if (response.stdout) process.stdout.write(response.stdout)
