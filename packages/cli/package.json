@@ -1,0 +1,58 @@
+{
+  "name": "nilpress",
+  "version": "0.1.0-beta.1",
+  "description": "The Nilpress CLI: build, migrate, back up and deploy a site on Cloudflare.",
+  "keywords": [
+    "cms",
+    "cli",
+    "cloudflare",
+    "workers",
+    "d1",
+    "nilpress"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/hhuutan/nilpress#readme",
+  "bugs": {
+    "url": "https://github.com/hhuutan/nilpress/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hhuutan/nilpress.git",
+    "directory": "packages/cli"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "files": [
+    "dist"
+  ],
+  "bin": {
+    "nilpress": "./src/bin.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "bin": {
+      "nilpress": "./dist/bin.mjs"
+    }
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build": "node ../../scripts/build-package.mjs"
+  },
+  "dependencies": {
+    "esbuild": "0.28.2"
+  },
+  "peerDependencies": {
+    "@nilpress/core": "workspace:^",
+    "wrangler": "^4.169.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261127.1",
+    "@nilpress/core": "workspace:^",
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}

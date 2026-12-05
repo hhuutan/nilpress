@@ -1,0 +1,31 @@
+{
+  "name": "starter",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nilpress dev",
+    "site:build": "nilpress build",
+    "doctor": "nilpress doctor",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@nilpress/admin": "workspace:^",
+    "@nilpress/core": "workspace:^",
+    "@nilpress/plugin-indexnow": "workspace:^",
+    "@nilpress/plugin-telegram": "workspace:^",
+    "@nilpress/theme-starter": "workspace:^",
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.8.0",
+    "@playwright/test": "1.65.1",
+    "@cloudflare/workers-types": "5.20261127.1",
+    "nilpress": "workspace:^",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.169.0"
+  }
+}

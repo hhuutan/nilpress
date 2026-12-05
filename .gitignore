@@ -1,0 +1,35 @@
+# Dependencies & build output
+node_modules/
+dist/
+.wrangler/
+coverage/
+
+# Local env & secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# OS / editor
+.DS_Store
+*.log
+
+# Playwright output
+test-results/
+playwright-report/
+
+# The root LICENSE, copied into each package by scripts/build-package.mjs
+packages/*/LICENSE
+plugins/*/LICENSE
+themes/*/LICENSE
+packages/create-nilpress/templates/
+
+# Local output and drafts
+tail.json
+/site/
+/backups/
+
+# CPU profiles (cpu-proxy.mjs --profile)
+*.cpuprofile

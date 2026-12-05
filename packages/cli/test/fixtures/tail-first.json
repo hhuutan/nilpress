@@ -1,0 +1,130 @@
+{
+  "wallTime": 23,
+  "cpuTime": 3,
+  "truncated": false,
+  "executionModel": "stateless",
+  "outcome": "ok",
+  "scriptName": "example-co",
+  "diagnosticsChannelEvents": [],
+  "exceptions": [],
+  "logs": [
+    {
+      "message": [
+        "nilpress-bench {\"version\":\"0.0.0\",\"class\":\"page.static\",\"isolate\":\"d4c3b2a1\",\"n\":1,\"classN\":1}"
+      ],
+      "level": "log",
+      "timestamp": 1764331300000
+    }
+  ],
+  "eventTimestamp": 1764331301000,
+  "event": {
+    "request": {
+      "url": "https://www.example.com/admin/api",
+      "method": "GET",
+      "headers": {
+        "host": "www.example.com",
+        "x-nilpress-bench": "page.static",
+        "x-nilpress-bench-id": "4-1"
+      }
+    },
+    "response": {
+      "status": 200
+    }
+  },
+  "entrypoint": "default"
+}
+{
+  "wallTime": 39,
+  "cpuTime": 19,
+  "truncated": false,
+  "executionModel": "stateless",
+  "outcome": "ok",
+  "scriptName": "example-co",
+  "diagnosticsChannelEvents": [],
+  "exceptions": [],
+  "logs": [
+    {
+      "message": [
+        "nilpress-bench {\"version\":\"0.0.0\",\"class\":\"admin.publish\",\"isolate\":\"d4c3b2a1\",\"n\":2,\"classN\":1}"
+      ],
+      "level": "log",
+      "timestamp": 1764331300000
+    }
+  ],
+  "eventTimestamp": 1764331301000,
+  "event": {
+    "request": {
+      "url": "https://www.example.com/admin/api",
+      "method": "GET",
+      "headers": {
+        "host": "www.example.com",
+        "x-nilpress-bench": "admin.publish",
+        "x-nilpress-bench-id": "4-2"
+      }
+    },
+    "response": {
+      "status": 200
+    }
+  },
+  "entrypoint": "default"
+}
+{
+  "wallTime": 22,
+  "cpuTime": 2,
+  "truncated": false,
+  "executionModel": "stateless",
+  "outcome": "ok",
+  "scriptName": "example-co",
+  "diagnosticsChannelEvents": [],
+  "exceptions": [],
+  "logs": [
+    {
+      "message": [
+        "nilpress-bench {\"version\":\"0.0.0\",\"class\":\"admin.publish\",\"isolate\":\"d4c3b2a1\",\"n\":3,\"classN\":2}"
+      ],
+      "level": "log",
+      "timestamp": 1764331300000
+    }
+  ],
+  "eventTimestamp": 1764331301000,
+  "event": {
+    "request": {
+      "url": "https://www.example.com/admin/api",
+      "method": "GET",
+      "headers": {
+        "host": "www.example.com",
+        "x-nilpress-bench": "admin.publish",
+        "x-nilpress-bench-id": "4-3"
+      }
+    },
+    "response": {
+      "status": 200
+    }
+  },
+  "entrypoint": "default"
+}
+{
+  "wallTime": 40,
+  "cpuTime": 3,
+  "truncated": false,
+  "executionModel": "stateless",
+  "outcome": "ok",
+  "scriptName": "example-co",
+  "diagnosticsChannelEvents": [],
+  "exceptions": [],
+  "logs": [
+    {
+      "message": [
+        "nilpress-cron {\"version\":\"0.0.0\",\"job\":\"purge.flush\",\"isolate\":\"d4c3b2a1\",\"n\":1,\"classN\":1}"
+      ],
+      "level": "log",
+      "timestamp": 1764331304000
+    }
+  ],
+  "eventTimestamp": 1764331304000,
+  "event": {
+    "cron": "* * * * *",
+    "scheduledTime": 1764331304000
+  },
+  "entrypoint": "default"
+}

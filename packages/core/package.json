@@ -1,0 +1,63 @@
+{
+  "name": "@nilpress/core",
+  "version": "0.1.0-beta.1",
+  "description": "The Nilpress CMS runtime for Cloudflare Workers, D1 and R2.",
+  "keywords": [
+    "cms",
+    "cloudflare",
+    "workers",
+    "d1",
+    "r2",
+    "headless-cms",
+    "nilpress"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/hhuutan/nilpress#readme",
+  "bugs": {
+    "url": "https://github.com/hhuutan/nilpress/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hhuutan/nilpress.git",
+    "directory": "packages/core"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./shared": "./src/shared.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./shared": {
+        "types": "./dist/shared.d.ts",
+        "import": "./dist/shared.js"
+      }
+    }
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build": "node ../../scripts/build-package.mjs"
+  },
+  "dependencies": {
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.8.0",
+    "@cloudflare/workers-types": "5.20261127.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.169.0"
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "name": "create-nilpress",
+  "version": "0.1.0-beta.1",
+  "description": "Create a Nilpress site: a CMS on Cloudflare Workers, D1 and R2.",
+  "keywords": [
+    "create",
+    "cms",
+    "cloudflare",
+    "workers",
+    "nilpress"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/hhuutan/nilpress#readme",
+  "bugs": {
+    "url": "https://github.com/hhuutan/nilpress/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hhuutan/nilpress.git",
+    "directory": "packages/create-nilpress"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "files": [
+    "dist",
+    "templates"
+  ],
+  "bin": {
+    "create-nilpress": "./src/index.ts"
+  },
+  "publishConfig": {
+    "access": "public",
+    "bin": {
+      "create-nilpress": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/copy-template.mjs && node ../../scripts/build-package.mjs"
+  },
+  "devDependencies": {
+    "@nilpress/admin": "workspace:^",
+    "@nilpress/core": "workspace:^",
+    "@nilpress/plugin-indexnow": "workspace:^",
+    "@nilpress/plugin-telegram": "workspace:^",
+    "@nilpress/theme-starter": "workspace:^",
+    "@types/node": "24.19.2",
+    "hono": "4.13.23",
+    "nilpress": "workspace:^",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "nilpress-e2e-test",
+  "compatibility_date": "2026-11-01",
+  "d1_databases": [
+    { "binding": "DB", "database_name": "nilpress-e2e-test", "database_id": "local-test" }
+  ],
+  "vars": {
+    "INDEXNOW_KEY": "e2e-indexnow-key-0001",
+    "TELEGRAM_BOT_TOKEN": "e2e-bot-token",
+    "TELEGRAM_CHAT_ID": "e2e-chat"
+  },
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "nilpress-e2e-media" },
+    { "binding": "FORM_FILES", "bucket_name": "nilpress-e2e-form-files" }
+  ]
+}

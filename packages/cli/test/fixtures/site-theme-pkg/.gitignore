@@ -1,0 +1,5 @@
+node_modules/
+.nilpress/
+.dev.vars
+.wrangler/
+backups/

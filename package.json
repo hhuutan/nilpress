@@ -1,0 +1,28 @@
+{
+  "name": "nilpress-monorepo",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hhuutan/nilpress.git"
+  },
+  "packageManager": "pnpm@12.15.0",
+  "engines": {
+    "node": ">=22.16"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test && node --test \"scripts/**/*.test.mjs\"",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "biome check .",
+    "docs:check": "node scripts/docs-check.mjs",
+    "release:version": "node scripts/release/version.mjs",
+    "release:check": "node scripts/release/check.mjs",
+    "budgets": "pnpm --filter nilpress build && pnpm --filter @nilpress/admin build && pnpm --filter starter site:build && node scripts/budgets/bundle-size.mjs && node --max-semi-space-size=64 scripts/budgets/cpu-proxy.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "esbuild": "0.28.2",
+    "yaml": "2.9.1"
+  }
+}

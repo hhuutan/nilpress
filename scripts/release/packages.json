@@ -1,0 +1,9 @@
+[
+  "@nilpress/core",
+  "@nilpress/admin",
+  "@nilpress/plugin-telegram",
+  "@nilpress/plugin-indexnow",
+  "@nilpress/theme-starter",
+  "nilpress",
+  "create-nilpress"
+]

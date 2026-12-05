@@ -1,0 +1,60 @@
+{
+  "name": "@nilpress/theme-starter",
+  "version": "0.1.0-beta.1",
+  "description": "The Nilpress starter theme.",
+  "keywords": [
+    "nilpress-theme",
+    "cms",
+    "nilpress"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/hhuutan/nilpress#readme",
+  "bugs": {
+    "url": "https://github.com/hhuutan/nilpress/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hhuutan/nilpress.git",
+    "directory": "themes/starter"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "files": [
+    "dist",
+    "src",
+    "assets"
+  ],
+  "exports": {
+    ".": "./src/index.tsx"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
+  },
+  "nilpress": {
+    "type": "theme",
+    "name": "starter",
+    "assets": "assets"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node ../../scripts/build-package.mjs"
+  },
+  "peerDependencies": {
+    "@nilpress/core": "workspace:^",
+    "hono": "^4.13.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261127.1",
+    "@nilpress/core": "workspace:^",
+    "hono": "4.13.23",
+    "typescript": "5.9.3"
+  }
+}

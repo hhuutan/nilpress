@@ -1,0 +1,63 @@
+{
+  "name": "@nilpress/admin",
+  "version": "0.1.0-beta.1",
+  "description": "The prebuilt Nilpress admin app.",
+  "keywords": [
+    "cms",
+    "admin",
+    "nilpress"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/hhuutan/nilpress#readme",
+  "bugs": {
+    "url": "https://github.com/hhuutan/nilpress/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hhuutan/nilpress.git",
+    "directory": "packages/admin"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/check-budget.mjs && node ../../scripts/build-package.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.13",
+    "@nilpress/core": "workspace:^",
+    "@playwright/test": "1.65.1",
+    "@preact/preset-vite": "2.10.6",
+    "@preact/signals": "2.11.4",
+    "@testing-library/preact": "3.2.6",
+    "@types/node": "24.19.2",
+    "happy-dom": "21.0.4",
+    "preact": "10.29.8",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-history": "1.5.1",
+    "prosemirror-inputrules": "1.6.0",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.25.13",
+    "prosemirror-schema-list": "1.6.0",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-transform": "1.12.5",
+    "prosemirror-view": "1.42.9",
+    "typescript": "5.9.3",
+    "vite": "8.3.8",
+    "vitest": "4.1.12"
+  }
+}

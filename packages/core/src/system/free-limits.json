@@ -1,0 +1,13 @@
+{
+  "listPageSize": 36,
+  "relationsPerPage": 20,
+  "searchResults": 30,
+  "sitemapChunk": 250,
+  "maintenanceBatch": 5,
+  "maintenanceBytes": 20000,
+  "csvChunkRows": 250,
+  "richTextBytes": 4096,
+  "deliveriesPerTick": 5,
+  "auditPruneBatch": 1000,
+  "cleanupBatch": 1000
+}

@@ -1,0 +1,12 @@
+{
+  "name": "nilpress-core-test",
+  "compatibility_date": "2026-11-01",
+  "d1_databases": [
+    { "binding": "DB", "database_name": "nilpress-test", "database_id": "local-test" },
+    { "binding": "DB_AUX", "database_name": "nilpress-test-aux", "database_id": "local-test-aux" }
+  ],
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "nilpress-media-test" },
+    { "binding": "FORM_FILES", "bucket_name": "nilpress-form-files-test" }
+  ]
+}

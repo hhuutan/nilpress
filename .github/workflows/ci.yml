@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CI: "true"
+
+jobs:
+  checks:
+    name: Checks and budgets
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # `pnpm budgets` checks for regressions against the merge base with origin/develop.
+          fetch-depth: 0
+      # The pnpm version comes from the root package.json `packageManager` field.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm docs:check
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Tests pass at a release version
+        # Only the version-sensitive tests; this changes the runner's checkout and is never committed.
+        run: |
+          node scripts/release/version.mjs 99.0.0
+          pnpm --filter @nilpress/core exec vitest run test/smoke.test.ts
+          pnpm --filter nilpress exec vitest run test/theme.test.ts
+          node --test "scripts/release/*.test.mjs"
+      - run: pnpm -r build
+      - name: Build the starter
+        working-directory: examples/starter
+        run: pnpm exec nilpress build
+      - run: pnpm budgets
+
+  packed-install:
+    name: Packed install
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/packed-install.mjs
+
+  smoke:
+    name: Browser smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - name: Install Chromium
+        run: pnpm --filter @nilpress/admin exec playwright install --with-deps chromium
+      - name: Set up the starter, run the smoke and the starter spec
+        working-directory: examples/starter
+        env:
+          NILPRESS_SMOKE_EMAIL: owner@example.test
+        run: |
+          set -eu
+          # A fresh password for this run only; it never reaches a file, an argument or the log.
+          NILPRESS_SMOKE_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::${NILPRESS_SMOKE_PASSWORD}"
+          export NILPRESS_SMOKE_PASSWORD
+          port=8787
+          export NILPRESS_SMOKE_URL="http://localhost:${port}"
+
+          pnpm exec nilpress build
+          pnpm exec nilpress migrate apply --local
+          printf '%s' "${NILPRESS_SMOKE_PASSWORD}" |
+            pnpm exec nilpress user create --email "${NILPRESS_SMOKE_EMAIL}" --role owner --local --password-stdin
+
+          # The dev server runs in its own process group so the trap stops all of it.
+          setsid pnpm exec nilpress dev --port "${port}" > "${RUNNER_TEMP}/dev.log" 2>&1 &
+          dev_pid=$!
+          trap 'kill -TERM -- "-${dev_pid}" 2>/dev/null || true' EXIT
+
+          ready=0
+          for _ in $(seq 1 90); do
+            if ! kill -0 "${dev_pid}" 2>/dev/null; then
+              echo "The dev server exited early" >&2
+              cat "${RUNNER_TEMP}/dev.log" >&2
+              exit 1
+            fi
+            if [ "$(curl -s -o /dev/null -w '%{http_code}' "${NILPRESS_SMOKE_URL}/" || true)" = 200 ]; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "${ready}" != 1 ]; then
+            echo "The dev server did not answer 200 on /" >&2
+            tail -n 50 "${RUNNER_TEMP}/dev.log" >&2
+            exit 1
+          fi
+
+          # The admin smoke leaves fixture data on the site, which is this throwaway local one.
+          # CI=true turns Playwright traces off: they would record the typed password.
+          (cd ../../packages/admin && pnpm exec playwright test)
+          pnpm exec playwright test

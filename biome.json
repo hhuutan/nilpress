@@ -1,0 +1,28 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "files": {
+    "includes": [
+      "packages/**/*.{ts,tsx,js,mjs,json,jsonc}",
+      "plugins/**/*.{ts,tsx,js,mjs,json,jsonc}",
+      "examples/**/*.{ts,tsx,js,mjs,json,jsonc}",
+      "themes/**/*.{ts,tsx,js,mjs,json,jsonc}",
+      "scripts/**/*.{mjs,json}",
+      "biome.json",
+      "package.json",
+      "tsconfig.base.json",
+      "!**/.wrangler",
+      "!**/.nilpress",
+      "!**/dist",
+      "!examples/starter/migrations",
+      "!packages/create-nilpress/templates",
+      "!**/test-results",
+      "!**/playwright-report",
+      "!packages/cli/test/fixtures/tail-free.json",
+      "!packages/cli/test/fixtures/tail-first.json",
+      "!**/node_modules"
+    ]
+  },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
+  "linter": { "enabled": true, "rules": { "preset": "recommended" } },
+  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } }
+}

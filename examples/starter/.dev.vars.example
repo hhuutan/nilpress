@@ -1,0 +1,15 @@
+# Local secrets for `nilpress dev`: copy this file to .dev.vars (it is gitignored) and fill in
+# what you use. An empty value counts as not set.
+#
+# Turnstile: set BOTH keys or NEITHER. This is the secret key; the site key is the
+# TURNSTILE_SITE_KEY var in wrangler.jsonc. For local testing Cloudflare publishes test keys:
+# site key 1x00000000000000000000AA with secret key 1x0000000000000000000000000000000AA always
+# passes (2x... always blocks, 3x... forces an interactive challenge).
+TURNSTILE_SECRET_KEY=
+
+# Telegram notifications for new form submissions (both needed).
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID=
+
+# IndexNow key: 8-128 letters, digits or dashes.
+INDEXNOW_KEY=

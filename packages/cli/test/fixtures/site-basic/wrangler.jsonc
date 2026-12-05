@@ -1,0 +1,24 @@
+// Example Co.'s site: the Worker, its static assets, its database and its buckets.
+{
+  "name": "example-co",
+  "main": ".nilpress/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "minify": true,
+  "assets": { "directory": ".nilpress/public", "binding": "ASSETS" },
+  "routes": [{ "pattern": "www.example.com", "custom_domain": true }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "example-co",
+      "database_id": "2f8c3a1e-6b4d-4e2a-9c7f-1d5e8b0a4c3f",
+      "migrations_dir": "migrations" // nilpress migrate generate writes here
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "example-co-media" },
+    /* Form attachments: private, never a public domain. */
+    { "binding": "FORM_FILES", "bucket_name": "example-co-form-files" }
+  ],
+  "vars": { "TURNSTILE_SITE_KEY": "", "CF_ZONE_ID": "023e105f4ecef8ad9ca31a8372d0c353" },
+  "triggers": { "crons": ["* * * * *"] }
+}

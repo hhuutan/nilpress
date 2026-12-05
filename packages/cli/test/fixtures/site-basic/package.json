@@ -1,0 +1,15 @@
+{
+  "name": "site-basic",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@nilpress/admin": "0.0.0",
+    "@nilpress/core": "0.0.0",
+    "hono": "4.13.23"
+  },
+  "devDependencies": {
+    "nilpress": "0.0.0",
+    "wrangler": "4.169.0"
+  }
+}

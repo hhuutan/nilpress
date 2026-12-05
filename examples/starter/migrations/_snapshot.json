@@ -1,0 +1,2199 @@
+{
+  "version": 2,
+  "tables": [
+    {
+      "name": "c_categories",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_categories__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_categories__published_at",
+          "columns": [
+            "published_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_categories__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_by",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_categories__draft__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_categories_locales",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "slug",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": [
+        {
+          "name": "ux_c_categories_locales__locale_slug",
+          "columns": [
+            "locale",
+            "slug"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "name": "c_categories_locales__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "slug",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "c_contact_info",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_contact_info__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_contact_info__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_by",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_contact_info__draft__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_contact_info_locales",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "hours",
+          "type": "TEXT"
+        },
+        {
+          "name": "service_area",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "c_contact_info_locales__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "hours",
+          "type": "TEXT"
+        },
+        {
+          "name": "service_area",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "c_projects",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "cover",
+          "type": "TEXT"
+        },
+        {
+          "name": "gallery",
+          "type": "TEXT"
+        },
+        {
+          "name": "category",
+          "type": "TEXT"
+        },
+        {
+          "name": "featured",
+          "type": "INTEGER"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_projects__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_projects__published_at",
+          "columns": [
+            "published_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_projects__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "cover",
+          "type": "TEXT"
+        },
+        {
+          "name": "gallery",
+          "type": "TEXT"
+        },
+        {
+          "name": "category",
+          "type": "TEXT"
+        },
+        {
+          "name": "featured",
+          "type": "INTEGER"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_projects__draft__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_projects_fts",
+      "db": "main",
+      "kind": "fts",
+      "columns": [
+        "entry_id",
+        "locale",
+        "v",
+        "title",
+        "summary",
+        "body"
+      ],
+      "unindexed": [
+        "entry_id",
+        "locale",
+        "v"
+      ]
+    },
+    {
+      "name": "c_projects_locales",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "type": "TEXT"
+        },
+        {
+          "name": "slug",
+          "type": "TEXT"
+        },
+        {
+          "name": "summary",
+          "type": "TEXT"
+        },
+        {
+          "name": "body",
+          "type": "TEXT"
+        },
+        {
+          "name": "body__html",
+          "type": "TEXT"
+        },
+        {
+          "name": "seo",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": [
+        {
+          "name": "ux_c_projects_locales__locale_slug",
+          "columns": [
+            "locale",
+            "slug"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "name": "c_projects_locales__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "type": "TEXT"
+        },
+        {
+          "name": "slug",
+          "type": "TEXT"
+        },
+        {
+          "name": "summary",
+          "type": "TEXT"
+        },
+        {
+          "name": "body",
+          "type": "TEXT"
+        },
+        {
+          "name": "body__html",
+          "type": "TEXT"
+        },
+        {
+          "name": "seo",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "c_site",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "share_image",
+          "type": "TEXT"
+        },
+        {
+          "name": "org",
+          "type": "TEXT"
+        },
+        {
+          "name": "org_type",
+          "type": "TEXT"
+        },
+        {
+          "name": "verification",
+          "type": "TEXT"
+        },
+        {
+          "name": "analytics_token",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_site__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_site__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "share_image",
+          "type": "TEXT"
+        },
+        {
+          "name": "org",
+          "type": "TEXT"
+        },
+        {
+          "name": "org_type",
+          "type": "TEXT"
+        },
+        {
+          "name": "verification",
+          "type": "TEXT"
+        },
+        {
+          "name": "analytics_token",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_site__draft__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_site_locales",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "title_template",
+          "type": "TEXT"
+        },
+        {
+          "name": "description",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "c_site_locales__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "title_template",
+          "type": "TEXT"
+        },
+        {
+          "name": "description",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "c_theme",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "accent",
+          "type": "TEXT"
+        },
+        {
+          "name": "logo",
+          "type": "TEXT"
+        },
+        {
+          "name": "layout",
+          "type": "TEXT"
+        },
+        {
+          "name": "show_hero",
+          "type": "INTEGER"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_theme__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_theme__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "review_requested_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "accent",
+          "type": "TEXT"
+        },
+        {
+          "name": "logo",
+          "type": "TEXT"
+        },
+        {
+          "name": "layout",
+          "type": "TEXT"
+        },
+        {
+          "name": "show_hero",
+          "type": "INTEGER"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_c_theme__draft__created_at",
+          "columns": [
+            "created_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "c_theme_locales",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "published_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "tagline",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "c_theme_locales__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "tagline",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "locale"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "f_quote_request",
+      "db": "aux",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "note",
+          "type": "TEXT"
+        },
+        {
+          "name": "page",
+          "type": "TEXT"
+        },
+        {
+          "name": "country",
+          "type": "TEXT"
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "phone",
+          "type": "TEXT"
+        },
+        {
+          "name": "service",
+          "type": "TEXT"
+        },
+        {
+          "name": "message",
+          "type": "TEXT"
+        },
+        {
+          "name": "photos",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_f_quote_request__created_at_id",
+          "columns": [
+            "created_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_f_quote_request__status_created_at_id",
+          "columns": [
+            "status",
+            "created_at",
+            "id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_api_tokens",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "user_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "secret_hash",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "permissions",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "expires_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "revoked_at",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_api_tokens__user_id",
+          "columns": [
+            "user_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_audit_log",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "at",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "actor",
+          "type": "TEXT"
+        },
+        {
+          "name": "action",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "target_type",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "target_id",
+          "type": "TEXT"
+        },
+        {
+          "name": "summary",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_audit_log__at_id",
+          "columns": [
+            "at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_np_audit_log__target_type_target_id",
+          "columns": [
+            "target_type",
+            "target_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_deliveries",
+      "db": "aux",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "event",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "enqueued_at",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "attempts",
+          "type": "INTEGER",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_deliveries__enqueued_at",
+          "columns": [
+            "enqueued_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_entry_paths",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "collection",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "locale",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "path",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "noindex",
+          "type": "INTEGER"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "collection",
+        "entry_id",
+        "locale"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_entry_paths__collection_locale_noindex_path",
+          "columns": [
+            "collection",
+            "locale",
+            "noindex",
+            "path"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ux_np_entry_paths__path",
+          "columns": [
+            "path"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "name": "np_form_uploads_pending",
+      "db": "aux",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "submission_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "form",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "ticket_hash",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "expires_at",
+          "type": "TEXT",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "submission_id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_form_uploads_pending__expires_at",
+          "columns": [
+            "expires_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_jobs",
+      "db": "aux",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "name",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "last_run_at",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "more",
+          "type": "INTEGER",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "name"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "np_login_attempts",
+      "db": "aux",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "key",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "failures",
+          "type": "INTEGER"
+        },
+        {
+          "name": "window_start",
+          "type": "TEXT"
+        },
+        {
+          "name": "locked_until",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "key"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "np_media",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "mime",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "filename",
+          "type": "TEXT"
+        },
+        {
+          "name": "size",
+          "type": "INTEGER"
+        },
+        {
+          "name": "width",
+          "type": "INTEGER"
+        },
+        {
+          "name": "height",
+          "type": "INTEGER"
+        },
+        {
+          "name": "variants",
+          "type": "TEXT"
+        },
+        {
+          "name": "file_key",
+          "type": "TEXT"
+        },
+        {
+          "name": "alt",
+          "type": "TEXT"
+        },
+        {
+          "name": "search",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_by",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_media__created_at_id",
+          "columns": [
+            "created_at",
+            "id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_media_pending",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "keys",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "record",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "actor",
+          "type": "TEXT"
+        },
+        {
+          "name": "expires_at",
+          "type": "TEXT",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_media_pending__expires_at",
+          "columns": [
+            "expires_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_media_usage",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "media_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "collection",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "media_id",
+        "collection",
+        "entry_id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_media_usage__collection_entry_id",
+          "columns": [
+            "collection",
+            "entry_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_passkeys",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "user_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "public_key",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "alg",
+          "type": "INTEGER"
+        },
+        {
+          "name": "counter",
+          "type": "INTEGER"
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "last_used_at",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_passkeys__user_id",
+          "columns": [
+            "user_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_purge_failure",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "at",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "status",
+          "type": "INTEGER",
+          "notNull": true
+        },
+        {
+          "name": "dropped",
+          "type": "INTEGER",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "np_purge_queue",
+      "db": "aux",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "tag",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "enqueued_at",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "attempts",
+          "type": "INTEGER"
+        }
+      ],
+      "primaryKey": [
+        "tag"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_purge_queue__enqueued_at",
+          "columns": [
+            "enqueued_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_purge_state",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "next_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "backlog",
+          "type": "INTEGER",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "np_redirects",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "from_path",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "to_path",
+          "type": "TEXT"
+        },
+        {
+          "name": "code",
+          "type": "INTEGER",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "source",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "from_path"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "np_role_permissions",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "role_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "permission",
+          "type": "TEXT",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "role_id",
+        "permission"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "np_roles",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "builtin",
+          "type": "INTEGER"
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "np_secrets",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "value",
+          "type": "TEXT",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "np_sessions",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "token_hash",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "user_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "last_seen_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "expires_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "absolute_expires_at",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "token_hash"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_sessions__expires_at",
+          "columns": [
+            "expires_at"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_np_sessions__user_id",
+          "columns": [
+            "user_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_user_roles",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "user_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "role_id",
+          "type": "TEXT",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "user_id",
+        "role_id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_user_roles__role_id",
+          "columns": [
+            "role_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "np_users",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "email",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "password_hash",
+          "type": "TEXT"
+        },
+        {
+          "name": "disabled",
+          "type": "INTEGER"
+        },
+        {
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "updated_at",
+          "type": "TEXT"
+        }
+      ],
+      "primaryKey": [
+        "id"
+      ],
+      "indexes": [
+        {
+          "name": "ux_np_users__email",
+          "columns": [
+            "email"
+          ],
+          "unique": true
+        }
+      ]
+    },
+    {
+      "name": "np_webauthn_challenges",
+      "db": "aux",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "challenge",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "user_id",
+          "type": "TEXT"
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "expires_at",
+          "type": "TEXT",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "challenge"
+      ],
+      "indexes": [
+        {
+          "name": "ix_np_webauthn_challenges__expires_at",
+          "columns": [
+            "expires_at"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "r_projects__related",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "target_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "position",
+          "type": "INTEGER"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "target_id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_r_projects__related__target_id",
+          "columns": [
+            "target_id"
+          ],
+          "unique": false
+        }
+      ]
+    },
+    {
+      "name": "r_projects__related__draft",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "entry_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "target_id",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "position",
+          "type": "INTEGER"
+        }
+      ],
+      "primaryKey": [
+        "entry_id",
+        "target_id"
+      ],
+      "indexes": [
+        {
+          "name": "ix_r_projects__related__draft__target_id",
+          "columns": [
+            "target_id"
+          ],
+          "unique": false
+        }
+      ]
+    }
+  ],
+  "collections": {
+    "categories": {
+      "table": "c_categories",
+      "fields": {
+        "name": {
+          "kind": "text",
+          "localized": true
+        },
+        "slug": {
+          "kind": "slug",
+          "localized": true
+        }
+      }
+    },
+    "contact-info": {
+      "table": "c_contact_info",
+      "fields": {
+        "hours": {
+          "kind": "text",
+          "localized": true
+        },
+        "service_area": {
+          "kind": "text",
+          "localized": true
+        }
+      }
+    },
+    "projects": {
+      "table": "c_projects",
+      "fields": {
+        "title": {
+          "kind": "text",
+          "localized": true
+        },
+        "slug": {
+          "kind": "slug",
+          "localized": true
+        },
+        "summary": {
+          "kind": "textarea",
+          "localized": true
+        },
+        "body": {
+          "kind": "richText",
+          "localized": true
+        },
+        "cover": {
+          "kind": "image",
+          "localized": false
+        },
+        "gallery": {
+          "kind": "images",
+          "localized": false
+        },
+        "category": {
+          "kind": "relation",
+          "localized": false
+        },
+        "featured": {
+          "kind": "boolean",
+          "localized": false
+        },
+        "related": {
+          "kind": "relation",
+          "localized": false
+        },
+        "seo": {
+          "kind": "group",
+          "localized": true
+        }
+      }
+    },
+    "site": {
+      "table": "c_site",
+      "fields": {
+        "name": {
+          "kind": "text",
+          "localized": true
+        },
+        "title_template": {
+          "kind": "text",
+          "localized": true
+        },
+        "description": {
+          "kind": "textarea",
+          "localized": true
+        },
+        "share_image": {
+          "kind": "image",
+          "localized": false
+        },
+        "org": {
+          "kind": "group",
+          "localized": false
+        },
+        "org_type": {
+          "kind": "select",
+          "localized": false
+        },
+        "verification": {
+          "kind": "group",
+          "localized": false
+        },
+        "analytics_token": {
+          "kind": "text",
+          "localized": false
+        }
+      }
+    },
+    "theme": {
+      "table": "c_theme",
+      "fields": {
+        "accent": {
+          "kind": "color",
+          "localized": false
+        },
+        "logo": {
+          "kind": "image",
+          "localized": false
+        },
+        "tagline": {
+          "kind": "text",
+          "localized": true
+        },
+        "layout": {
+          "kind": "select",
+          "localized": false
+        },
+        "show_hero": {
+          "kind": "boolean",
+          "localized": false
+        }
+      }
+    }
+  },
+  "forms": {
+    "quote-request": {
+      "table": "f_quote_request"
+    }
+  }
+}

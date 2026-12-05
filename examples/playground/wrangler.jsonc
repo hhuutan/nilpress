@@ -1,0 +1,18 @@
+// The local playground: `pnpm --filter playground dev`. Local only, never deployed: the D1
+// database and the R2 buckets live under .wrangler/state (the browser smoke uses .wrangler/e2e-state).
+{
+  "name": "nilpress-playground",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  // The admin build (`pnpm --filter playground build:assets`): /admin/ and /admin/assets/*,
+  // with their headers in dist/_headers.
+  "assets": { "directory": "../../packages/admin/dist", "binding": "ASSETS" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "nilpress-playground", "database_id": "local-playground" }
+  ],
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "nilpress-playground-media" },
+    { "binding": "FORM_FILES", "bucket_name": "nilpress-playground-form-files" }
+  ],
+  "vars": { "NP_PLAYGROUND": "1" }
+}

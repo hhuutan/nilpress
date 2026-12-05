@@ -1,0 +1,37 @@
+// Example Co.'s site: the Worker, its static assets, its database and its buckets.
+// `npx nilpress doctor` checks this file. Replace the two TODO database ids (create-nilpress names the buckets for you).
+{
+  "name": "example-co",
+  "main": ".nilpress/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "minify": true,
+  "assets": { "directory": ".nilpress/public", "binding": "ASSETS" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "example-co",
+      "database_id": "TODO-db-id",
+      // wrangler names the local database after this id, so replacing the TODO ids keeps your local data.
+      "preview_database_id": "example-co-local",
+      "migrations_dir": "migrations" // nilpress migrate generate writes here
+    },
+    {
+      // Form submissions, login attempts, passkey challenges and the purge queue (auxDatabase).
+      "binding": "DB_AUX",
+      "database_name": "example-co-aux",
+      "database_id": "TODO-aux-id",
+      "preview_database_id": "example-co-aux-local",
+      "migrations_dir": "migrations-aux"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "MEDIA", "bucket_name": "example-co-media" },
+    /* Form attachments: private, never attach a domain to this bucket. */
+    { "binding": "FORM_FILES", "bucket_name": "example-co-form-files" }
+  ],
+  // Public values. The Turnstile secret key is a secret: `wrangler secret put TURNSTILE_SECRET_KEY`.
+  // CF_ZONE_ID is the zone of the site, for cache purges; the purge token is a secret:
+  // `wrangler secret put NILPRESS_PURGE_TOKEN`.
+  "vars": { "TURNSTILE_SITE_KEY": "", "CF_ZONE_ID": "" },
+  "triggers": { "crons": ["* * * * *"] }
+}
