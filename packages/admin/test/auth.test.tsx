@@ -8,12 +8,14 @@ import { navigate } from '../src/lib/router'
 import { bootstrap, expired, me, passwordSalt, schema } from '../src/lib/session'
 import { loadTurnstile } from '../src/lib/turnstile'
 import { Toast } from '../src/ui/Toast'
-import { json, SALT, saltReply, signIn } from './fixtures'
+import { json, SALT, saltReply, signIn, watchRequests } from './fixtures'
 
 const TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
 const bad = { error: { code: 'invalid_credentials', message: 'x' } }
 
 let fetchMock: ReturnType<typeof vi.fn>
+/** Resolves once the request has reached the stub (see `watchRequests`). */
+let arrived: ReturnType<typeof watchRequests>['arrived']
 let loadedBootstrap: unknown
 let loadedSchema: unknown
 
@@ -39,7 +41,9 @@ beforeEach(async () => {
     if (url === '/api/v1/auth/salt') return saltReply()
     return json(404, { error: { code: 'not_found', message: 'x' } })
   })
-  vi.stubGlobal('fetch', fetchMock)
+  const watched = watchRequests(fetchMock)
+  vi.stubGlobal('fetch', watched.fetch)
+  arrived = watched.arrived
   await setLocale('en')
   window.history.replaceState(null, '', '/admin/login')
 })
@@ -77,7 +81,8 @@ describe('LoginPage', () => {
     })
     render(<LoginPage />)
     fill('linh@example.test', pw)
-    await waitFor(() => expect(loginCalls()).toHaveLength(1))
+    await arrived('POST', '/api/v1/auth/login')
+    expect(loginCalls()).toHaveLength(1)
     const urls = fetchMock.mock.calls.map((c) => c[0] as string)
     expect(urls.filter((u) => u.startsWith('/api/v1/auth/'))).toEqual([
       '/api/v1/auth/salt',
@@ -339,6 +344,7 @@ describe('AccountPage', () => {
     })
     fireEvent.click(dialog.querySelectorAll('input[type="checkbox"]')[0] as HTMLInputElement)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create token' }))
+    await arrived('POST', '/api/v1/auth/tokens')
     await screen.findByText('SECRET-PLAINTEXT-123')
     expect(screen.getByText(/only time/)).toBeTruthy()
     const post = fetchMock.mock.calls.filter(
@@ -380,6 +386,7 @@ describe('AccountPage', () => {
     fireEvent.click(box('projects.read'))
     fireEvent.click(box('media.read'))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create token' }))
+    await arrived('POST', '/api/v1/auth/tokens')
     await screen.findByText('SECRET-PLAINTEXT-123')
     const posts = fetchMock.mock.calls.filter(
       (c) => (c[1] as RequestInit | undefined)?.method === 'POST',
@@ -428,6 +435,7 @@ describe('AccountPage', () => {
       target: { value: 'not-it-at-all' },
     })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create token' }))
+    await arrived('POST', '/api/v1/auth/tokens')
     expect(await within(dialog).findByText('That isn’t your current password.')).toBeTruthy()
 
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
@@ -436,6 +444,7 @@ describe('AccountPage', () => {
         : json(200, []),
     )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create token' }))
+    await arrived('POST', '/api/v1/auth/tokens', 2)
     expect(
       await within(dialog).findByText('Too many wrong passwords. Try again in a few minutes.'),
     ).toBeTruthy()
@@ -470,6 +479,7 @@ describe('AccountPage', () => {
       target: { value: 'hunter2hunter2' },
     })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    await arrived('POST', '/api/v1/auth/passkeys/register/options')
     await waitFor(() => expect(create).toHaveBeenCalled())
     expect(posted('/api/v1/auth/passkeys/register/options')).toEqual([
       { currentKey: await deriveClientKey('hunter2hunter2', SALT) },
@@ -500,7 +510,9 @@ describe('AccountPage', () => {
       target: { value: 'a brand new password' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Change password' }))
-    await waitFor(() => expect(posted('/api/v1/auth/password')).toHaveLength(1))
+    // Sent after two key derivations.
+    await arrived('POST', '/api/v1/auth/password')
+    expect(posted('/api/v1/auth/password')).toHaveLength(1)
     const [body] = posted('/api/v1/auth/password')
     expect(Object.keys(body).sort()).toEqual(['currentKey', 'newKey', 'newSalt'])
     expect(body.currentKey).toBe(await deriveClientKey('hunter2hunter2', SALT))
@@ -529,7 +541,8 @@ describe('AccountPage', () => {
       target: { value: 'hunter2hunter2' },
     })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create token' }))
-    await waitFor(() => expect(posted('/api/v1/auth/tokens')).toHaveLength(1))
+    await arrived('POST', '/api/v1/auth/tokens')
+    expect(posted('/api/v1/auth/tokens')).toHaveLength(1)
     expect(posted('/api/v1/auth/tokens')[0].currentKey).toBe(
       await deriveClientKey('hunter2hunter2', SALT),
     )
