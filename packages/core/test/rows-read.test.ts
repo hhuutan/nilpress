@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createApp } from '../src/app'
 import type { Principal } from '../src/auth/principal'
 import { defineConfig } from '../src/content/define'
-import { ftsRowId } from '../src/content/fts'
+import { oldRowId } from '../src/content/fts'
 import { resolveConfig } from '../src/content/resolve'
 import { resetContent } from './helpers/db'
 import { testConfig } from './helpers/fixture'
@@ -152,15 +152,15 @@ async function measure(n: number): Promise<Measured> {
   return { save, publish, reindex }
 }
 
-describe('ftsRowId', () => {
+describe('oldRowId', () => {
   it('is stable, positive, a safe integer, and distinct per entry, locale and version', () => {
     const ids = new Set<number>()
     for (let i = 0; i < 5000; i++) {
       for (const locale of ['en', 'vi']) {
         for (const v of ['live', 'draft'] as const) {
-          const id = ftsRowId(`entry${i}`, locale, v)
+          const id = oldRowId(`entry${i}`, locale, v)
           expect(Number.isSafeInteger(id) && id > 0).toBe(true)
-          expect(ftsRowId(`entry${i}`, locale, v)).toBe(id)
+          expect(oldRowId(`entry${i}`, locale, v)).toBe(id)
           ids.add(id)
         }
       }

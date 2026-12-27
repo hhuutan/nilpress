@@ -27,8 +27,7 @@ import {
 
 /**
  * One part of a summary statement: the entries matching `where`, in `order`, at most `limit`.
- * `tag` names the part in a compound statement (the `_block` column), which also carries the
- * number of matches (`_total`).
+ * `tag` names the part in a compound statement (the `_block` column).
  */
 export interface SummaryPart {
   tag?: string
@@ -93,13 +92,16 @@ function overlay(col: ResolvedCollection): string {
     return `${missing(r.draft, r.live)} OR ${missing(r.live, r.draft)}`
   })
   const changed = changes.length === 0 ? '0' : `(${changes.join(' OR ')})`
+  // Each column has the same affinity in both terms: the live term's review columns are typed
+  // NULLs, as the draft term's are TEXT columns. SQLite flattens a compound `m` only then, and a
+  // page of it then reads each term through its sort index instead of sorting every entry.
   return (
     `WITH m AS (SELECT ${base('d')}, d.review_requested_at AS review_requested_at, ` +
     `d.review_requested_by AS review_requested_by, l.published_at AS published_at` +
     `${cols(shared, 'd')}, 1 AS _draft, l.id IS NOT NULL AS _live, ` +
     `CASE WHEN l.id IS NULL THEN 0 WHEN ${changed} THEN 1 ELSE 0 END AS _shared_changed ` +
     `FROM ${dm} d LEFT JOIN ${t.main} l ON l.id = d.id ` +
-    `UNION ALL SELECT ${base('l')}, NULL, NULL, l.published_at${cols(shared, 'l')}, 0, 1, 0 ` +
+    `UNION ALL SELECT ${base('l')}, CAST(NULL AS TEXT), CAST(NULL AS TEXT), l.published_at${cols(shared, 'l')}, 0, 1, 0 ` +
     `FROM ${t.main} l WHERE NOT EXISTS (SELECT 1 FROM ${dm} d WHERE d.id = l.id))`
   )
 }
@@ -163,10 +165,9 @@ function summaryColumns(
 
 /**
  * One statement reading the summary rows of every part, in part order: the rows of a tagged
- * part carry `_block` and `_total`. At most `MAX_COMPOUND_TERMS` parts (D1's compound limit).
- * Each part picks its page of main rows first (`q`, with `_total` counted over the matches,
- * whose select list stays cheap) and only then adds the summary columns, for the page's rows
- * alone.
+ * part carry `_block`. At most `MAX_COMPOUND_TERMS` parts (D1's compound limit). Each part
+ * picks its page of main rows first (`q`, whose select list stays cheap) and only then adds the
+ * summary columns, for the page's rows alone.
  */
 export function summaryStatement(
   ctx: ReadContext,
@@ -181,7 +182,7 @@ export function summaryStatement(
   const params: DbValue[] = []
   for (const part of parts) {
     const tagged = part.tag !== undefined
-    const head = tagged ? '? AS _block, COUNT(*) OVER () AS _total, ' : ''
+    const head = tagged ? '? AS _block, ' : ''
     // The page has an OFFSET, so SQLite never flattens it into the outer query: the summary
     // columns are computed for its rows only.
     selects.push(
@@ -231,16 +232,22 @@ export function toSummary(ctx: ReadContext, col: ResolvedCollection, row: Row): 
   }
 }
 
-/** Keep the entries with a draft row (in `locale` when given). */
+/**
+ * Keep the entries with a draft (in `locale` when given: a draft row in it). Without a locale,
+ * the draft main row says it all: a draft locale row never outlives it. Every write that keeps a
+ * draft locale row keeps the draft main row, and every write that adds one also gives the draft
+ * main row a new `updated_at`, so a racing write that would delete that row without having read
+ * the added one fails as stale.
+ */
 function unpublishedFilter(filter: Filter, col: ResolvedCollection, locale: string | undefined) {
   const dl = col.tables.draftLocales
-  if (dl === null) {
+  if (locale === undefined) {
+    filter.sql.push('m._draft = 1')
+  } else if (dl === null) {
     filter.sql.push('0')
-  } else if (locale !== undefined) {
+  } else {
     filter.sql.push(`EXISTS (SELECT 1 FROM ${dl} x WHERE x.entry_id = m.id AND x.locale = ?)`)
     filter.params.push(locale)
-  } else {
-    filter.sql.push(`(m._draft = 1 OR EXISTS (SELECT 1 FROM ${dl} x WHERE x.entry_id = m.id))`)
   }
 }
 
@@ -274,8 +281,46 @@ function overlaySearch(filter: Filter, col: ResolvedCollection, match: string): 
 }
 
 /**
+ * The counter (`np_counters`) that holds the number of matches of an admin list, or `null` when
+ * only counting the matches gives it: a search, `ids`, a `where` or two filters together. With
+ * `fromTotal`, the matches are `total` less the counter. The locale counters are kept for
+ * collections with localized fields only, and a singleton has no counters at all.
+ */
+export function counterTotal(query: SummaryQuery): { key: string; fromTotal?: boolean } | null {
+  const { q, ids, where, status, review, hasLocale, missingLocale } = query
+  if (q !== undefined || ids !== undefined) return null
+  if (where !== undefined && Object.keys(where).length > 0) return null
+  const filters: { key: string; fromTotal?: boolean }[] = []
+  if (status !== undefined) {
+    filters.push({ key: status === 'unpublished' ? 'notLive' : 'published' })
+  }
+  if (review !== undefined) filters.push({ key: 'inReview' })
+  if (hasLocale !== undefined) filters.push({ key: `locale:${hasLocale}` })
+  if (missingLocale !== undefined) {
+    filters.push({ key: `locale:${missingLocale}`, fromTotal: true })
+  }
+  if (filters.length > 1) return null
+  return filters[0] ?? { key: 'total' }
+}
+
+/** Reads every counter row of a collection, for `counterValues`. */
+function countersStatement(ctx: ReadContext, col: ResolvedCollection): D1PreparedStatement {
+  return ctx.db.prepare('SELECT key, n FROM np_counters WHERE collection = ?').bind(col.name)
+}
+
+/**
+ * The counters in the rows of `countersStatement` by key; a missing one is 0. The `~<key>` rows
+ * of a recount in progress are keys of their own, which no caller asks for.
+ */
+function counterValues(rows: Row[]): (key: string) => number {
+  const byKey = new Map(rows.map((row) => [String(row.key), Number(row.n)]))
+  return (key) => byKey.get(key) ?? 0
+}
+
+/**
  * The admin list of a collection (`locale=*`): a page of summaries of every entry, draft
- * overlaid on live, with the total number of matches (`null` with `count: false`).
+ * overlaid on live, with the total number of matches (`null` with `count: false`). The total of
+ * the whole list or of a single filter comes from the counters, any other counts the matches.
  */
 export async function listSummaries(
   ctx: ReadContext,
@@ -304,7 +349,7 @@ export async function listSummaries(
   if (query.status === 'unpublished') unpublishedFilter(filter, col, locale)
   else if (query.status === 'published') publishedFilter(filter, col, locale)
   else if (query.status !== undefined) throw badRequest(`Unknown status "${query.status}"`)
-  whereFilter(filter, col, query.where)
+  whereFilter(filter, col, query.where, query.ids !== undefined)
   if (query.q !== undefined) {
     if (col.tables.fts === null) throw badRequest(`"${col.name}" has no searchable fields`)
     const match = ftsQuery(query.q)
@@ -317,15 +362,21 @@ export async function listSummaries(
   if (query.ids !== undefined) {
     const byIds = idsFilter(filter, uniqueIds(query.ids))
     order = byIds.order
-    orderParams.push(byIds.json)
+    orderParams.push(byIds.list)
   }
   const { limit, offset } = pageOf({
     limit: query.limit ?? (query.ids !== undefined ? MAX_LIMIT : undefined),
     offset: query.offset,
   })
 
-  const stmts = [summaryStatement(ctx, col, [{ where: filter, order, orderParams, limit, offset }])]
-  if (counted) {
+  const part = { where: filter, order, orderParams, limit, offset }
+  const stmts = [summaryStatement(ctx, col, [part])]
+  let counter = counted && !col.singleton ? counterTotal(query) : null
+  // Without localized fields there are no locale counters, though entries have locale rows.
+  if (counter?.key.startsWith('locale:') && col.localizedFields.length === 0) counter = null
+  if (counter !== null) {
+    stmts.push(countersStatement(ctx, col))
+  } else if (counted) {
     stmts.push(
       ctx.db
         .prepare(`${overlay(col)} SELECT COUNT(*) AS n FROM m WHERE ${conditions(filter)}`)
@@ -333,14 +384,38 @@ export async function listSummaries(
     )
   }
   const [page, count] = await ctx.db.batch<Row>(stmts)
+  let total: number | null = null
+  if (counter !== null) {
+    const n = counterValues(count?.results ?? [])
+    total = counter.fromTotal === true ? n('total') - n(counter.key) : n(counter.key)
+  } else if (counted) {
+    total = Number(count?.results[0]?.n ?? 0)
+  }
+  return { items: (page?.results ?? []).map((row) => toSummary(ctx, col, row)), total }
+}
+
+/**
+ * The numbers of `countEntries`, read from the collection's counters in one statement. A
+ * singleton has no counters: its entry is counted.
+ */
+export async function readCounts(ctx: ReadContext, collection: string): Promise<CollectionCounts> {
+  const col = ctx.collection(collection)
+  if (col.singleton) return countEntries(ctx, collection)
+  const { results } = await countersStatement(ctx, col).all<Row>()
+  const n = counterValues(results)
+  const locales = col.localizedFields.length === 0 ? [] : ctx.locales.available
   return {
-    items: (page?.results ?? []).map((row) => toSummary(ctx, col, row)),
-    total: counted ? Number(count?.results[0]?.n ?? 0) : null,
+    total: n('total'),
+    notLive: n('notLive'),
+    inReview: n('inReview'),
+    published: n('published'),
+    missing: Object.fromEntries(locales.map((l) => [l, n('total') - n(`locale:${l}`)])),
   }
 }
 
 /**
- * The numbers behind the admin quick view, in one statement over the draft overlay: the
+ * The numbers behind the admin quick view, counted from the entries in one statement over the
+ * draft overlay (it reads every entry; `readCounts` reads the counters): the
  * entries, those not live (a draft main row, as `status=unpublished`), in review, published
  * (as `status=published`) and, per locale, those with no row in it (localized collections).
  */

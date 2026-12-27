@@ -59,10 +59,15 @@ export const WARM_TOKEN_SECRET = b64urlEncode(encoder.encode('nilpress warm-up a
 export const WARM_TOKEN = `np_${WARM_TOKEN_ID}_${WARM_TOKEN_SECRET}`
 /** The type of the queued hook event: no plugin can have a hook for it. */
 const WARM_EVENT = 'warm-up'
-/** When a due timer job of the cron last ran: a day before the tick (`WARM_NOW`). */
-const WARM_DAY_AGO = '2025-12-31T12:00:00.000Z'
+/** When a due timer job of the cron last ran: past the longest timer (a week) before `WARM_NOW`. */
+const WARM_LONG_AGO = '2025-12-01T12:00:00.000Z'
 /** The cron jobs that run on a timer, and every job (`jobs.ts`). */
-const TIMER_JOBS: readonly JobName[] = ['auth.cleanup', 'uploads.sweep', 'audit.prune']
+const TIMER_JOBS: readonly JobName[] = [
+  'auth.cleanup',
+  'uploads.sweep',
+  'audit.prune',
+  'counters.recount',
+]
 const ALL_JOBS: readonly JobName[] = ['purge.flush', 'deliveries', ...TIMER_JOBS]
 /** The site secret of the stand-in database (64 hex characters). */
 export const WARM_SECRET_HEX = '0123456789abcdef'.repeat(4)
@@ -355,12 +360,12 @@ export class WarmWorld {
 
   /**
    * The `np_jobs` rows: every job ran at the tick and left no work, but the due one. A due
-   * purge flush or delivery job has a queue instead (`rows`); a due timer job ran a day ago.
+   * purge flush or delivery job has a queue instead (`rows`); a due timer job ran long ago.
    */
   private jobRows(): Row[] {
     return ALL_JOBS.map((name) => ({
       name,
-      last_run_at: name === this.dueJob && TIMER_JOBS.includes(name) ? WARM_DAY_AGO : WARM_NOW,
+      last_run_at: name === this.dueJob && TIMER_JOBS.includes(name) ? WARM_LONG_AGO : WARM_NOW,
       more: 0,
     }))
   }
@@ -546,6 +551,12 @@ export class WarmWorld {
       return [{ note: null, ...Object.fromEntries(columns.map((c, i) => [c, params[i]])) }]
     }
     if (sql.startsWith('SELECT 1 AS open FROM np_form_uploads_pending')) return [{ open: 1 }]
+    if (sql === 'SELECT key, n FROM np_counters WHERE collection = ?') {
+      const locales = this.config.locales.available.map((l) => `locale:${l}`)
+      return ['total', 'published', ...locales].map((key) => ({ key, n: WARM_ENTRIES.length }))
+    }
+    // The dashboard's review total.
+    if (sql.startsWith('SELECT COALESCE(SUM(n), 0) AS n FROM np_counters')) return [{ n: 0 }]
     const cron = this.cronRows(sql, params)
     if (cron !== null) return cron
     if (sql.startsWith('SELECT collection, locale, COUNT(*) AS n FROM np_entry_paths')) {
@@ -636,8 +647,21 @@ export class WarmWorld {
     }))
   }
 
-  /** The rows of a content read without media (`read`). */
+  /**
+   * The rows of a content read without media (`read`). A page that carries its sort key
+   * (`pageByKeys`, `localeDriver`) has it in its main rows as `_sort` and `_sort_id`: the date
+   * searches take their page from those two (`keyedPage`), and would drop a row without them.
+   */
   private readRows(sql: string, params: unknown[]): Row[] {
+    const rows = this.unsortedRows(sql, params)
+    if (!/ AS _sort_id\b/.test(sql)) return rows
+    return rows.map((row) =>
+      row.id === undefined ? row : { ...row, _sort: row.created_at ?? null, _sort_id: row.id },
+    )
+  }
+
+  /** The rows of `readRows`, without the sort key of their page. */
+  private unsortedRows(sql: string, params: unknown[]): Row[] {
     const from = / FROM (\w+) [ld]\b/.exec(sql)
     const col = from === null ? undefined : this.tables.get(from[1] as string)?.col
     if (col === undefined) return []
@@ -648,7 +672,6 @@ export class WarmWorld {
       const id = ids[0] as string
       return [...blocks].map((block) => ({
         _block: block,
-        _total: 1,
         ...this.mainRow(col, id, true),
         _draft: 1,
         _live: 1,
@@ -678,7 +701,10 @@ export class WarmWorld {
         }),
       )
     }
-    if (sql.includes(' SELECT COUNT(*) AS n FROM m ')) return [{ n: ids.length }]
+    // A list's total, over `m` or through the live locale table's sort copies (`x`).
+    if (/ SELECT COUNT\(\*\) AS n FROM (?:m |\w+ x CROSS JOIN m )/.test(sql)) {
+      return [{ n: ids.length }]
+    }
     // A related views read (`relatedViewsRead`, `relationTargetsRead`) or a summary list
     // (`summaryListStatement`): each main row with its locale row, if any. Relation targets
     // and a list's page are every entry of the collection.
@@ -699,8 +725,9 @@ export class WarmWorld {
     }
     const raw = /\) SELECT \* FROM (\w+) WHERE (?:id|entry_id) IN \(SELECT id FROM p\)$/.exec(sql)
     if (raw !== null) return this.tableRows(raw[1] as string, ids.slice(0, 1))
-    // The main rows of a read: `SELECT *`, or `SELECT s.*` of it with their media.
-    if (/\) SELECT (?:s\.\* FROM \(SELECT )?\* FROM m /.test(sql)) {
+    // The main rows of a read: `SELECT *` (or `m.*` of a page selected through the live locale
+    // table's sort copies), or `SELECT s.*` of it with their media.
+    if (/\) SELECT (?:s\.\* FROM \(SELECT )?(?:\* FROM m |m\.\*, x\.)/.test(sql)) {
       const picked = / LIMIT 1(?:\) s)?$/.test(sql) ? ids.slice(0, 1) : ids
       return picked.map((id) => ({ ...this.mainRow(col, id), _draft: 0 }))
     }

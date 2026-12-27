@@ -1,4 +1,5 @@
 import { adminHeaders } from '../admin/shell'
+import { fallsBackToDefault } from '../content/repo-read'
 import type { ResolvedConfig } from '../content/resolve'
 import { OFF_SITE_ROBOTS } from './crawl'
 import type { RouteDef } from './router'
@@ -68,7 +69,11 @@ export function precompute(
   for (const route of routes) {
     const def = theme?.routes[route.key]
     if (route.kind === 'list' && def !== undefined) {
-      lists[route.key] = Object.freeze(listRouteOf(def, config.limits.listPageSize))
+      const col = route.collection === null ? undefined : config.collections.get(route.collection)
+      const fallback = col !== undefined && fallsBackToDefault(col)
+      lists[route.key] = Object.freeze(
+        listRouteOf(def, config.limits.listPageSize, config.platform, fallback),
+      )
     }
   }
   const dateFormats = new Map<string, Intl.DateTimeFormat>()

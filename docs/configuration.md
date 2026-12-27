@@ -91,7 +91,7 @@ is allowed, and logs once that requests may exceed the Workers Free CPU limit.
 | `relationsPerPage` | 20 | 500 | Most related entries a page renders. Further ones are cut, in field order, with a one-time warning in the Worker's log; the content itself stays valid. |
 | `searchResults` | 30 | 50 | Results the search page shows, and reads from each collection. |
 | `sitemapChunk` | 250 | 50,000 | URLs in one sitemap file; more are split into several files. |
-| `maintenanceBatch` | 5 | 500 | Entries one `reindex` or `paths reconcile` call processes. |
+| `maintenanceBatch` | 5 | 500 | Entries one `reindex`, `paths reconcile` or `counters recount` call processes. |
 | `maintenanceBytes` | 20,000 | 2,000,000 | Bytes of search text one call processes. |
 | `csvChunkRows` | 250 | 20,000 | Rows in one request of the form CSV export; the admin joins the pages into one download. |
 | `richTextBytes` | 4,096 | 1,000,000 | Largest rich text value (its JSON) in one language of an entry. A larger one is refused with a `too_large` validation issue on its field. |

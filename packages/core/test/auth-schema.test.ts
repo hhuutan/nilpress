@@ -50,7 +50,7 @@ describe('system schema', () => {
   it('allTablesFor starts with the system tables', () => {
     const names = allTablesFor(cfg).map((t) => t.name)
     expect(names.slice(0, SYSTEM.length)).toEqual(SYSTEM)
-    expect(names.length).toBe(22 + schemaFor(cfg).length)
+    expect(names.length).toBe(24 + schemaFor(cfg).length)
   })
 
   it('applies twice without error', async () => {
@@ -62,7 +62,7 @@ describe('system schema', () => {
     const plan = diffSnapshots(toSnapshot(schemaFor(cfg)), toSnapshot(allTablesFor(cfg)))
     expect(plan.destructive).toBe(false)
     const created = plan.statements.filter((s) => s.startsWith('CREATE TABLE'))
-    expect(created).toHaveLength(22)
+    expect(created).toHaveLength(24)
     for (const n of [
       ...SYSTEM,
       'np_entry_paths',

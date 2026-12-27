@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { defineCollection, defineConfig, defineSingleton } from '../src/content/define'
 import { ConfigError, resolveConfig } from '../src/content/resolve'
-import { group, relation, richText, slug, text } from '../src/fields/builders'
+import {
+  boolean,
+  date,
+  group,
+  relation,
+  richText,
+  select,
+  slug,
+  text,
+} from '../src/fields/builders'
 import { testConfig } from './helpers/fixture'
 
 const base = {
@@ -113,6 +122,58 @@ describe('config problems', () => {
       'a.rank: reserved field name',
       'a.review_requested_by: reserved field name',
       'a.rowid: reserved field name',
+    ])
+  })
+
+  it('filterable is accepted on shared scalar fields and refused elsewhere', () => {
+    const accepted = defineConfig({
+      ...base,
+      collections: [
+        defineCollection('x', { fields: { a: text() } }),
+        defineCollection('a', {
+          fields: {
+            title: text(),
+            on: boolean({ filterable: true }),
+            kind: select(['a', 'b'], { filterable: true }),
+            owner: relation('x', { filterable: true }),
+            day: date({ filterable: true }),
+            plain: boolean(),
+          },
+        }),
+      ],
+    })
+    expect(problemsOf(accepted)).toEqual([])
+    expect(resolveConfig(accepted).collections.get('a')?.filterableFields).toEqual([
+      'on',
+      'kind',
+      'owner',
+      'day',
+    ])
+
+    const refused = defineConfig({
+      ...base,
+      locales: { default: 'en', available: ['en', 'vi'] },
+      collections: [
+        defineCollection('x', { fields: { a: text() } }),
+        defineCollection('a', {
+          fields: {
+            title: text({ localized: true, filterable: true }),
+            body: richText({ filterable: true }),
+            many: relation('x', { many: true, filterable: true }),
+            g: group({ inner: boolean({ filterable: true }) }),
+          },
+        }),
+      ],
+      singletons: [defineSingleton('s', { fields: { on: boolean({ filterable: true }) } })],
+    })
+    const only =
+      'filterable is only supported on shared text, number, boolean, select, slug, date, datetime and single relation fields'
+    expect(problemsOf(refused)).toEqual([
+      `a.title: ${only}`,
+      `a.body: ${only}`,
+      `a.many: ${only}`,
+      `a.g.inner: ${only}`,
+      's.on: filterable does not apply to a singleton',
     ])
   })
 

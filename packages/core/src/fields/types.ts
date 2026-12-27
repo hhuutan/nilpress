@@ -20,6 +20,12 @@ export interface FieldCommon {
   required?: boolean
   localized?: boolean
   searchable?: boolean
+  /**
+   * Anonymous API clients may filter on this field with a fast, indexed read. Only on shared,
+   * top-level scalar fields of a collection (not a singleton). It costs about one more row
+   * written per save.
+   */
+  filterable?: boolean
   label?: string | Record<string, string>
   /** Help text shown by the admin next to the field. */
   help?: string | Record<string, string>

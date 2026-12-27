@@ -2,11 +2,20 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../src/app'
 import { ANONYMOUS } from '../src/auth/principal'
-import { defineCollection, defineConfig } from '../src/content/define'
+import { defineCollection, defineConfig, type NilpressConfigInput } from '../src/content/define'
 import { ContentRepo } from '../src/content/repo'
 import { ConfigError, resolveConfig } from '../src/content/resolve'
 import type { EntryView } from '../src/content/types'
-import { color, image, relation, richText, slug, text, textarea } from '../src/fields/builders'
+import {
+  boolean,
+  color,
+  image,
+  relation,
+  richText,
+  slug,
+  text,
+  textarea,
+} from '../src/fields/builders'
 import type { RichTextDoc } from '../src/richtext/types'
 import { extendTheme } from '../src/site/extend-theme'
 import { DataLoader } from '../src/site/loader'
@@ -15,11 +24,14 @@ import { buildRouteTable, matchRoute } from '../src/site/router'
 import {
   createRenderContext,
   defineTheme,
+  FREE_FALLBACK_LIST_MAX_PAGE,
+  FREE_LIST_MAX_PAGE,
   type RenderContext,
   type Theme,
   type ThemeRoute,
   themeRouteData,
 } from '../src/site/theme'
+import { createWorker, warmUpOf } from '../src/system/worker'
 import { newId } from '../src/util/id'
 import { countDb } from './helpers/count-db'
 import { resetContent } from './helpers/db'
@@ -119,6 +131,25 @@ function keptBatches(inner: D1Database) {
     },
   })
   return { db: wrapped, batches }
+}
+
+/** A page of an app on `input`, without an edge cache, with the SQL of every D1 call it made. */
+async function getPage(
+  input: NilpressConfigInput,
+  path: string,
+): Promise<{ status: number; html: string; sql: string[] }> {
+  const noCache = {
+    match: async () => undefined,
+    put: async () => {},
+    delete: async () => false,
+  } as unknown as Cache
+  const app = createApp(input, { now, cache: noCache })
+  const counted = countDb(env.DB)
+  const ctx = createExecutionContext()
+  const res = await app.request(`https://${HOST}${path}`, {}, { ...env, DB: counted.db }, ctx)
+  const html = await res.text()
+  await waitOnExecutionContext(ctx)
+  return { status: res.status, html, sql: counted.log().flatMap((call) => call.sql) }
 }
 
 beforeEach(async () => {
@@ -289,6 +320,92 @@ describe('renderRoute', () => {
     expect(past.status).toBe(404)
     expect(past.html).toContain('class="not-found"')
     expect(seen.data).toBeNull()
+  })
+
+  it('on Free, a list page past the cap answers 404 without reading the list, and the last page has no next', async () => {
+    for (let i = 0; i <= FREE_LIST_MAX_PAGE; i++) await project({ en: { title: `Project ${i}` } })
+    const { theme, seen } = listTheme({ perPage: 1 })
+    const get = (platform: 'free' | 'paid', page: number) =>
+      getPage(defineConfig({ ...testConfig, platform, theme }), `/projects?page=${page}`)
+
+    seen.data = null
+    const past = await get('free', FREE_LIST_MAX_PAGE + 1)
+    expect(past.status).toBe(404)
+    expect(past.html).toContain('class="not-found"')
+    expect(seen.data).toBeNull()
+    expect(past.sql.length).toBeGreaterThan(0)
+    expect(past.sql.filter((sql) => sql.includes('FROM c_projects'))).toEqual([])
+
+    const last = await get('free', FREE_LIST_MAX_PAGE)
+    expect(last.status).toBe(200)
+    expect(seen.data).toMatchObject({ items: 1, page: FREE_LIST_MAX_PAGE, hasNext: false })
+
+    const paid = await get('paid', FREE_LIST_MAX_PAGE + 1)
+    expect(paid.status).toBe(200)
+    expect(seen.data).toMatchObject({ items: 1, page: FREE_LIST_MAX_PAGE + 1, hasNext: false })
+    expect((await get('paid', FREE_LIST_MAX_PAGE)).status).toBe(200)
+    expect(seen.data).toMatchObject({ items: 1, page: FREE_LIST_MAX_PAGE, hasNext: true })
+  })
+
+  it('on Free, a counted list gives the true total and a page count no higher than the cap', async () => {
+    const entries = FREE_LIST_MAX_PAGE + 2
+    for (let i = 0; i < entries; i++) await project({ en: { title: `Project ${i}` } })
+    const { theme, seen } = listTheme({ perPage: 1, count: true })
+    const get = (platform: 'free' | 'paid', page: number) =>
+      getPage(defineConfig({ ...testConfig, platform, theme }), `/projects?page=${page}`)
+
+    expect((await get('free', FREE_LIST_MAX_PAGE)).status).toBe(200)
+    expect(seen.data).toEqual({
+      items: 1,
+      page: FREE_LIST_MAX_PAGE,
+      hasNext: false,
+      total: entries,
+      pageCount: FREE_LIST_MAX_PAGE,
+    })
+    expect((await get('paid', FREE_LIST_MAX_PAGE)).status).toBe(200)
+    expect(seen.data).toEqual({
+      items: 1,
+      page: FREE_LIST_MAX_PAGE,
+      hasNext: true,
+      total: entries,
+      pageCount: entries,
+    })
+  })
+
+  it('on Free, a list in a locale that falls back to the default one stops at its own cap', async () => {
+    // Every entry shows in vi through its en row.
+    for (let i = 0; i <= FREE_FALLBACK_LIST_MAX_PAGE; i++) {
+      await project({ en: { title: `Project ${i}` } })
+    }
+    const { theme, seen } = listTheme({ perPage: 1, count: true })
+    const input = defineConfig({
+      ...testConfig,
+      collections: (testConfig.collections ?? []).map((c) =>
+        c.name === 'projects' ? { ...c, fallback: 'default' as const } : c,
+      ),
+      theme,
+    })
+
+    seen.data = null
+    const past = await getPage(input, `/vi/projects?page=${FREE_FALLBACK_LIST_MAX_PAGE + 1}`)
+    expect(past.status).toBe(404)
+    expect(seen.data).toBeNull()
+    expect(past.sql.filter((sql) => sql.includes('FROM c_projects'))).toEqual([])
+
+    const last = await getPage(input, `/vi/projects?page=${FREE_FALLBACK_LIST_MAX_PAGE}`)
+    expect(last.status).toBe(200)
+    expect(seen.data).toEqual({
+      items: 1,
+      page: FREE_FALLBACK_LIST_MAX_PAGE,
+      hasNext: false,
+      total: FREE_FALLBACK_LIST_MAX_PAGE + 1,
+      pageCount: FREE_FALLBACK_LIST_MAX_PAGE,
+    })
+    // The default locale's list keeps the cap of a list in one locale.
+    expect((await getPage(input, `/projects?page=${FREE_FALLBACK_LIST_MAX_PAGE + 1}`)).status).toBe(
+      200,
+    )
+    expect(seen.data).toMatchObject({ page: FREE_FALLBACK_LIST_MAX_PAGE + 1, hasNext: false })
   })
 
   it('translates strings with a fallback to the default locale, then to the key', async () => {
@@ -1111,5 +1228,128 @@ describe('extendTheme', () => {
     const next = extendTheme(testTheme, { routes: { home: null } })
     // The layout links to `home` through ctx.url.
     await expect(renderWith(next, '/services')).rejects.toThrow('Unknown route "home"')
+  })
+})
+
+describe('the development warning about theme reads', () => {
+  const noCache = {
+    match: async () => undefined,
+    put: async () => {},
+    delete: async () => false,
+  } as unknown as Cache
+
+  /** The test config whose home page's `load` is `load`. */
+  const homeLoading = (load: NonNullable<ThemeRoute['load']>): NilpressConfigInput => ({
+    ...testConfig,
+    theme: extendTheme(testTheme, { routes: { home: { load, view: () => 'home' } } }),
+  })
+
+  /** The statuses of two requests of `/`, and the development warnings they logged. */
+  async function twice(input: NilpressConfigInput, dev?: boolean) {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const app = createApp(input, {
+        now,
+        cache: noCache,
+        ...(dev === undefined ? {} : { dev }),
+      })
+      const statuses: number[] = []
+      for (let i = 0; i < 2; i++) {
+        const ctx = createExecutionContext()
+        const res = await app.request(`https://${HOST}/`, {}, env, ctx)
+        await res.text()
+        await waitOnExecutionContext(ctx)
+        statuses.push(res.status)
+      }
+      const logged = warn.mock.calls
+        .map((call) => String(call[0]))
+        .filter((line) => line.startsWith('Nilpress (dev):'))
+      return { statuses, logged }
+    } finally {
+      warn.mockRestore()
+    }
+  }
+
+  const warning = (reasons: string) =>
+    `Nilpress (dev): a theme read of "projects" ${reasons}: its cost grows with the collection (see docs/themes.md#what-a-read-costs)`
+
+  it('in development, a theme read that would scan warns once and still renders', async () => {
+    const input = homeLoading(async (q) => {
+      await q.list('projects', { where: { category: 'x' } })
+      return {}
+    })
+    // Without development mode first, so the once-per-isolate slot cannot hide a warning.
+    expect(await twice(input)).toEqual({ statuses: [200, 200], logged: [] })
+    expect(await twice(input, true)).toEqual({
+      statuses: [200, 200],
+      logged: [warning('filters on "category", which is not filterable')],
+    })
+  })
+
+  it('names every reason of a summaries read', async () => {
+    const input = homeLoading(async (q) => {
+      await q.summaries('projects', {
+        where: { category: 'x' },
+        sort: 'updated_at',
+        offset: 501,
+        count: true,
+      })
+      return {}
+    })
+    expect((await twice(input, true)).logged).toEqual([
+      warning(
+        [
+          'filters on "category", which is not filterable',
+          'sorts by "updated_at", which has no index',
+          'combines filters, or a filter with a sort other than -created_at',
+          'counts every entry (count: true)',
+          'skips more than 500 entries (offset)',
+        ].join('; '),
+      ),
+    ])
+  })
+
+  it('warns about two filterable filters in the default order', async () => {
+    const input = homeLoading(async (q) => {
+      await q.list('projects', { where: { featured: true, category: 'x' }, count: false })
+      return {}
+    })
+    const collections = (testConfig.collections ?? []).map((c) =>
+      c.name === 'projects'
+        ? {
+            ...c,
+            fields: {
+              ...c.fields,
+              featured: boolean({ filterable: true }),
+              category: relation('categories', { filterable: true }),
+            },
+          }
+        : c,
+    )
+    expect(await twice({ ...input, collections }, true)).toEqual({
+      statuses: [200, 200],
+      logged: [warning('combines filters, or a filter with a sort other than -created_at')],
+    })
+  })
+
+  it('stays quiet about a read through an index', async () => {
+    const input = homeLoading(async (q) => {
+      await q.list('projects', { sort: '-published_at', limit: 3, count: false })
+      return {}
+    })
+    expect((await twice(input, true)).logged).toEqual([])
+  })
+
+  it('does not warn from the startup warm-up, nor use up the warning there', async () => {
+    const input = homeLoading(async (q) => {
+      await q.list('projects', { where: { featured: true } })
+      return {}
+    })
+    const report = await warmUpOf(createWorker(input, { dev: true, cacheVersion: 'test' }))
+    expect(report?.steps).toContainEqual(expect.objectContaining({ path: '/', status: 200 }))
+    expect(report?.logged.filter((line) => line.startsWith('Nilpress (dev):'))).toEqual([])
+    expect((await twice(input, true)).logged).toEqual([
+      warning('filters on "featured", which is not filterable'),
+    ])
   })
 })

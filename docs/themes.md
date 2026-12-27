@@ -64,15 +64,36 @@ startup fails with a message otherwise. A route has:
 
 `data` is what `load` returned, plus what the route provides: item routes get `data.entry`,
 list routes `data.items`, `data.page`, `data.hasNext`, `data.total` and `data.pageCount`, and the
-search route `data.q` and `data.results`. The entry is whole; `data.items` and `data.results` are
+search route `data.q`, `data.results` and `data.more`. The entry is whole; `data.items` and `data.results` are
 related views, what a card shows: no `richText` and no `relation` fields (see
-[The loader](#the-loader)).
+[The loader](#the-loader)). `data.more` is `true` when there are, or may be, matches that the page does
+not show: past `limits.searchResults`, or, in a language that falls back to the default one, past
+the newest matches the search looked at. In such a language the results may also have gaps: an entry
+that shows in the default language can be missing between two others that have the language
+themselves. So with no results and `data.more`, do not say that
+nothing matches.
 
 A list page reads its entries and one entry past them: `data.hasNext` tells whether a next page
 exists. `data.total` and `data.pageCount` are `null` unless the route sets `count: true`, which
 counts every entry of the list on every page render. That count reads about two rows per entry,
 so it grows with the site; leave it off and link "Previous" and "Next" pages instead. A page
 after the first with no entries is a 404.
+
+On Workers Free a list route's numbered pages stop at a cap, because a deeper page reads more
+rows for each entry before it. Past the cap a page answers 404 (the `notFound` page) without
+reading the list. The page at the cap has `data.hasNext` `false`, and `data.pageCount` goes no
+higher (`data.total` stays the true count), so pagination links stop there. There are two caps,
+both exported by `@nilpress/core`:
+
+- `FREE_LIST_MAX_PAGE` (11): a list of the entries that have the page's locale, that is any list
+  in the default locale, and any list of a collection without `fallback: 'default'`. A skipped
+  entry costs about one row.
+- `FREE_FALLBACK_LIST_MAX_PAGE` (3): a list in another locale of a collection with
+  `fallback: 'default'`. It shows every entry, in that locale or the default one, and checks
+  each entry it skips for a row in either: about three rows a skipped entry.
+
+Link a deep archive by category or date rather than by page number; on `platform: 'paid'`
+numbered pages have no cap (see [free-plan.md](free-plan.md#limits)).
 
 ```tsx
 import { defineTheme } from '@nilpress/core'
@@ -126,8 +147,8 @@ export default defineTheme({
       path: '/',
       load: async (q) => {
         const { items } = await q.list('projects', {
+          // `featured` is marked `filterable: true` in the config: see "What a read costs".
           where: { featured: true },
-          sort: '-published_at',
           limit: 3,
           count: false,
         })
@@ -316,6 +337,45 @@ whatever the collection's `access.read` says, because a theme renders public pag
 that may not be exposed through the API. Only the live version is read on public requests (the
 draft version in a signed-in preview). Never put something in a theme's output that should not
 be public.
+
+## What a read costs
+
+D1 counts the rows a query reads, not only the rows it returns, and Workers Free allows a fixed
+number a day. A `q.list` or `q.summaries` call with `count: false` that goes through an index
+reads rows in proportion to the entries it shows, however large the collection:
+
+- no `where`, with the default sort (`-created_at`), or by `created_at` or `published_at` either
+  way;
+- one `where` on a field marked `filterable: true`, with the default sort.
+
+An `offset` adds rows in proportion to it, not to the collection: every skipped entry is read
+before the first one shown, so a deep page costs more than the first one. A list route's
+numbered pages stop at a cap on Workers Free (see [Routes](#routes)).
+
+These read in proportion to the collection instead (O(entries)):
+
+- `where` on a field that is not filterable, on two or more fields, or together with a sort
+  other than `-created_at`;
+- `sort` by `updated_at` or by a field;
+- counting. `count: true` reads every matching entry, and so does a `q.list` or `q.summaries`
+  that leaves `count` out, because it counts by default. Pass `count: false` unless the page
+  shows the total.
+
+A filtered list in a locale that few entries have reads in proportion to the entries matching
+the filter. A search (`q`, and the search route) reads the entries it shows when it is by
+`created_at`, without a `where`, `ids` or a total; otherwise it reads every match. In a language that
+falls back to the default one, such a search looks at a bounded number of default-language matches
+and misses the others. Those can be newer than entries it does show, found by their own text in the
+language: the page may have gaps, not only end early. `hasNext` is then `true`; do not page such a
+search by `offset`. A list of `ids` is
+bounded by the ids.
+
+Theme reads are never refused. Under `nilpress dev`, a read that filters on a field that is not
+filterable, combines filters or a filter with another sort, combines a search with a filter, `ids` or
+another sort than `created_at`, sorts without an index, passes
+`count: true`, or has an `offset` over 500 logs a warning once, which starts with
+`Nilpress (dev):` and names the collection and the reasons. A `count` left out logs nothing,
+and neither does a list route's own `count: true`.
 
 ## Caching and tags
 

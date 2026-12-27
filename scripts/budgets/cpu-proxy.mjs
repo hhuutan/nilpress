@@ -1635,7 +1635,7 @@ export async function measureCases(
 
   // Measured binding calls per tick (D1 / R2 / fetch; caps 4 / 2 / 40): purge.flush 3 / 0 / 1,
   // auth.cleanup 3 / 0 / 0, audit.prune 3 / 0 / 0, uploads.sweep media turn 4 / 1 / 0, forms turn
-  // 3 / 2 / 0, deliveries 3 / 0 / one per queued hook.
+  // 3 / 2 / 0, deliveries 3 / 0 / one per queued hook, counters.recount 4 / 0 / 0.
   // The cron tick, one case per job: the heaviest tick the job can make (a full batch of rows),
   // seeded before each run (not timed), on a handler whose clock is the tick's time.
   const MINUTE = 60_000
@@ -1748,7 +1748,7 @@ export async function measureCases(
       .bind(ago(CRON_AT, 1))
   await tickCase('cron.tick:purge.flush (500 queued)', 'purge.flush', CRON_AT, () => [fullQueue()])
   await tickCase('cron.tick:purge.flush (stalled, 500 queued)', 'purge.flush', CRON_AT, () => [
-    ...justRan(CRON_AT, 'auth.cleanup', 'uploads.sweep', 'audit.prune'),
+    ...justRan(CRON_AT, 'auth.cleanup', 'uploads.sweep', 'audit.prune', 'counters.recount'),
     stalledFlush(),
     fullQueue(),
   ])
@@ -1794,7 +1794,7 @@ export async function measureCases(
   })
   await tickCase('cron.tick:deliveries (full batch)', 'deliveries', CRON_AT, () => [
     // The timer jobs ran just now: an overdue one would go before the deliveries.
-    ...justRan(CRON_AT, 'auth.cleanup', 'uploads.sweep', 'audit.prune'),
+    ...justRan(CRON_AT, 'auth.cleanup', 'uploads.sweep', 'audit.prune', 'counters.recount'),
     rows(
       'INSERT INTO np_deliveries (id, event, enqueued_at, attempts)',
       `'bench-' || i, ?, '2026-11-28T02:55:00.000Z', 0`,
@@ -1835,6 +1835,11 @@ export async function measureCases(
       ),
     ]
   })
+  // The first tick of a run, its heaviest: it starts the recount of every collection, then counts
+  // the first entries. A later tick makes as many calls and sends fewer statements.
+  await tickCase('cron.tick:counters.recount (start)', 'counters.recount', CRON_AT, () =>
+    justRan(CRON_AT, 'auth.cleanup', 'uploads.sweep', 'audit.prune'),
+  )
 
   d1.close()
   return { results, matched }

@@ -2,11 +2,13 @@ import { env } from 'cloudflare:test'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { defineCollection, defineConfig } from '../src/content/define'
 import { ContentRepo } from '../src/content/repo'
-import { resolveConfig } from '../src/content/resolve'
-import { type ContentEvent, RepoError } from '../src/content/types'
+import { type ResolvedCollection, resolveConfig } from '../src/content/resolve'
+import { countEntries } from '../src/content/summaries'
+import { type ContentEvent, type EntryDocument, RepoError } from '../src/content/types'
 import { slug, text } from '../src/fields/builders'
 import { resetContent } from './helpers/db'
 import { testConfig } from './helpers/fixture'
+import { racingDb } from './helpers/racing-db'
 
 const config = resolveConfig(testConfig)
 const C1 = 'cat000000001'
@@ -519,5 +521,333 @@ describe('events', () => {
       { ...base, type: 'entry.afterUnpublish', locales: ['vi'], actor: 'u2' },
       { ...base, type: 'entry.afterDelete', locales: ['en', 'vi'], actor: 'u3' },
     ])
+  })
+})
+
+describe('draft rows', () => {
+  /** Draft locale rows whose entry has no draft main row, and all draft locale rows. */
+  async function draftLocaleRows(): Promise<{ detached: number; all: number }> {
+    const row = await env.DB.prepare(
+      'SELECT COUNT(*) AS n, COALESCE(SUM(NOT EXISTS (SELECT 1 FROM c_projects__draft d ' +
+        'WHERE d.id = x.entry_id)), 0) AS detached FROM c_projects_locales__draft x',
+    ).first<{ n: number; detached: number }>()
+    return { detached: row?.detached ?? -1, all: row?.n ?? -1 }
+  }
+
+  it('no write leaves a draft locale row without the draft main row of its entry', async () => {
+    const { repo } = setup()
+    const expectAttached = async (step: string, drafts: number) =>
+      expect(await draftLocaleRows(), step).toEqual({ detached: 0, all: drafts })
+    const en = { en: { title: 'E' } }
+    const both = { en: { title: 'E' }, vi: { title: 'V' } }
+
+    const { id } = await repo.create('projects', { locales: en }, null)
+    await expectAttached('create in one locale', 1)
+    await repo.update('projects', id, { locales: both }, null)
+    await expectAttached('save in two locales', 2)
+    await repo.publish('projects', id, ['en'], null)
+    await expectAttached('publish one locale of two', 1)
+    await repo.publish('projects', id, 'all', null)
+    await expectAttached('publish all', 0)
+
+    await repo.update('projects', id, { locales: en }, null)
+    await expectAttached('save one locale of a published entry', 1)
+    await repo.unpublish('projects', id, ['vi'], null)
+    await expectAttached('unpublish one locale beside a draft', 2)
+    await repo.publish('projects', id, 'all', null)
+    await repo.unpublish('projects', id, ['vi'], null)
+    await expectAttached('unpublish one locale of a clean entry', 1)
+    await repo.publish('projects', id, 'all', null)
+    await repo.unpublish('projects', id, 'all', null)
+    await expectAttached('unpublish all', 2)
+
+    await repo.publish('projects', id, 'all', null)
+    await repo.update('projects', id, { locales: both }, null)
+    await repo.discardDraft('projects', id, null)
+    await expectAttached('discard', 0)
+
+    await repo.update('projects', id, { locales: both }, null)
+    await repo.delete('projects', id, null)
+    await expectAttached('delete', 0)
+  })
+
+  type Write = (repo: ContentRepo, id: string) => Promise<EntryDocument | null>
+  const unpublishes: [string, Write][] = [
+    ['an unpublish of one locale', (r, id) => r.unpublish('projects', id, ['vi'], 'u1')],
+    ['a full unpublish', (r, id) => r.unpublish('projects', id, 'all', 'u1')],
+  ]
+  const save: Write = (r, id) =>
+    r.update('projects', id, { locales: { en: { title: 'Saved' } } }, 'u2')
+  const others: [string, Write][] = [
+    ['a publish', (r, id) => r.publish('projects', id, 'all', 'u2')],
+    ['a discard', (r, id) => r.discardDraft('projects', id, 'u2')],
+    ['a save', save],
+    ['a review request', (r, id) => r.requestReview('projects', id, 'u2')],
+  ]
+
+  /**
+   * An entry live in two locales with a draft of one, on which `inner` commits between the reads
+   * and the batch of `outer`. With `at`, every write from then on reads that one time.
+   */
+  async function race(outer: Write, inner: Write, at?: string) {
+    const time = clock()
+    let fixed: string | undefined
+    const now = () => fixed ?? time()
+    const repo = new ContentRepo(env.DB, config, { now })
+    const both = { en: { title: 'E' }, vi: { title: 'V' } }
+    const { id } = await repo.create('projects', { locales: both }, 'u1')
+    await repo.publish('projects', id, 'all', 'u1')
+    await repo.update('projects', id, { locales: { en: { title: 'Edited' } } }, 'u1')
+    fixed = at
+    let won: EntryDocument | null = null
+    const db = racingDb(env.DB, async () => {
+      won = await inner(repo, id)
+    })
+    const late = await outer(new ContentRepo(db, config, { now }), id).then(
+      () => 'committed',
+      (e: unknown) => (e instanceof RepoError ? (e.details as { reason?: string })?.reason : e),
+    )
+    return { repo, id, late, won: won as EntryDocument | null }
+  }
+
+  /** The rows of the entry hold together, and the counters count them. */
+  async function expectConsistent(repo: ContentRepo, id: string): Promise<EntryDocument> {
+    expect((await draftLocaleRows()).detached, 'detached draft locale rows').toBe(0)
+    const doc = await repo.getDocument('projects', id)
+    expect(doc, 'the entry').not.toBeNull()
+    expect(Object.keys(doc?.locales ?? {}).sort()).toEqual(['en', 'vi'])
+    expect(doc?.locales.vi?.title).toBe('V')
+    const exact = await countEntries(
+      {
+        db: env.DB,
+        locales: config.locales,
+        collection: (name) => config.collections.get(name) as ResolvedCollection,
+      },
+      'projects',
+    )
+    expect(await repo.counts('projects'), 'the counters').toEqual(exact)
+    return doc as EntryDocument
+  }
+
+  for (const [unpublishName, unpublish] of unpublishes) {
+    for (const [name, write] of others) {
+      it(`${name} that ${unpublishName} overtook leaves the entry whole`, async () => {
+        const { repo, id, late, won } = await race(write, unpublish)
+        const doc = await expectConsistent(repo, id)
+        if (name === 'a review request') {
+          // It changes the review columns of the draft alone, so it lands on what is stored.
+          expect(late).toBe('committed')
+          const { reviewRequestedAt, reviewRequestedBy } = doc
+          expect(reviewRequestedBy).toBe('u2')
+          expect(doc).toEqual({ ...won, reviewRequestedAt, reviewRequestedBy })
+        } else {
+          expect(late).toBe('stale_entry')
+          expect(doc).toEqual(won)
+        }
+      })
+
+      it(`${unpublishName} that ${name} overtook is stale`, async () => {
+        const { repo, id, late, won } = await race(unpublish, write)
+        expect(late).toBe('stale_entry')
+        expect(await expectConsistent(repo, id)).toEqual(won)
+      })
+    }
+
+    it(`${unpublishName} in the millisecond of the last save still makes a racing write stale`, async () => {
+      for (const [name, write] of others.slice(0, 3)) {
+        // tick(3): the time of the save that made the draft.
+        const { repo, id, late, won } = await race(write, unpublish, tick(3))
+        expect(late, name).toBe('stale_entry')
+        expect(await expectConsistent(repo, id), name).toEqual(won)
+        await repo.delete('projects', id, null)
+      }
+    })
+  }
+
+  it('the second of two racing saves in the millisecond of the last one is stale', async () => {
+    const { repo, id, late, won } = await race(
+      (r, entry) => r.update('projects', entry, { locales: { en: { title: 'Late' } } }, 'u1'),
+      save,
+      tick(3),
+    )
+    expect(late).toBe('stale_entry')
+    expect((await expectConsistent(repo, id)).locales.en?.title).toBe('Saved')
+    expect(won?.updatedAt).toBe(new Date(Date.parse(tick(3)) + 1).toISOString())
+  })
+
+  it('a save that two later saves overtook is stale under a clock that stands still or is behind', async () => {
+    const twice: Write = async (r, id) => {
+      await save(r, id)
+      return save(r, id)
+    }
+    // tick(3) is the time of the save that made the draft, tick(1) that of the create.
+    for (const at of [tick(3), tick(1)]) {
+      const { repo, id, late, won } = await race(
+        (r, entry) => r.update('projects', entry, { locales: { en: { title: 'Late' } } }, 'u1'),
+        twice,
+        at,
+      )
+      expect(late, at).toBe('stale_entry')
+      expect(await expectConsistent(repo, id), at).toEqual(won)
+      expect(won?.updatedAt, at).toBe(new Date(Date.parse(tick(3)) + 2).toISOString())
+      await repo.delete('projects', id, null)
+    }
+  })
+
+  it('a save over a stored version that is no date takes the time of the save', async () => {
+    const { repo } = setup()
+    const { id } = await repo.create('projects', { locales: { en: { title: 'E' } } }, null)
+    for (const [stored, at] of [
+      ['', tick(2)],
+      ['not a date', tick(3)],
+    ] as const) {
+      await env.DB.prepare('UPDATE c_projects__draft SET updated_at = ? WHERE id = ?')
+        .bind(stored, id)
+        .run()
+      expect((await save(repo, id))?.updatedAt, stored).toBe(at)
+    }
+  })
+
+  it('an unpublish beside a draft moves its version and keeps the rest of it', async () => {
+    const { repo, events } = setup()
+    const both = { en: { title: 'E' }, vi: { title: 'V' } }
+    const { id } = await repo.create('projects', { locales: both }, 'u1')
+    const live = await repo.publish('projects', id, 'all', 'u1')
+    await repo.update('projects', id, { locales: { en: { title: 'Edited' } } }, 'u1')
+    const asked = await repo.requestReview('projects', id, 'u3')
+    for (const [locales, listed, at] of [
+      [['vi'], ['vi'], tick(5)],
+      ['all', ['en'], tick(6)],
+    ] as const) {
+      const doc = await repo.unpublish('projects', id, locales as string[] | 'all', 'u2', {
+        expectedUpdatedAt: locales === 'all' ? tick(5) : asked.updatedAt,
+      })
+      expect(doc).toMatchObject({
+        updatedAt: at,
+        updatedBy: 'u2',
+        createdAt: asked.createdAt,
+        reviewRequestedAt: asked.reviewRequestedAt,
+        reviewRequestedBy: 'u3',
+      })
+      expect(await repo.getDocument('projects', id)).toEqual(doc)
+      expect(events.at(-1)).toEqual({
+        type: 'entry.afterUnpublish',
+        collection: 'projects',
+        id,
+        locales: listed,
+        actor: 'u2',
+      })
+    }
+    const kept = await env.DB.prepare('SELECT published_at FROM c_projects__draft WHERE id = ?')
+      .bind(id)
+      .first<{ published_at: string }>()
+    expect(kept?.published_at).toBe(live.publishedAt)
+  })
+})
+
+describe('racing writes of a singleton', () => {
+  /** A singleton live in two locales; `en` published again, so its two main rows are equal. */
+  async function partlyPublished() {
+    const { repo } = setup()
+    const save = (en: string, vi: string) =>
+      repo.update(
+        'contact-info',
+        '_',
+        { data: { phone: '1' }, locales: { en: { address: en }, vi: { address: vi } } },
+        null,
+      )
+    await save('Street', 'Pho')
+    await repo.publish('contact-info', '_', 'all', null)
+    await save('Street 2', 'Pho 2')
+    await repo.publish('contact-info', '_', ['en'], null)
+    return repo
+  }
+
+  it('an unpublish that a discard overtook is stale and loses nothing', async () => {
+    for (const locales of ['all', ['en']] as const) {
+      const repo = await partlyPublished()
+      const racing = new ContentRepo(
+        racingDb(env.DB, () => repo.discardDraft('contact-info', '_', null)),
+        config,
+        { now: clock() },
+      )
+      const late = racing.unpublish('contact-info', '_', locales as string[] | 'all', null)
+      expect((await rejection(late)).details).toMatchObject({ reason: 'stale_entry' })
+      const doc = await repo.getDocument('contact-info', '_')
+      expect(doc?.status).toEqual({ en: 'published', vi: 'published' })
+      expect(doc?.locales).toEqual({ en: { address: 'Street 2' }, vi: { address: 'Pho' } })
+      await resetContent(env.DB, config)
+    }
+  })
+
+  it('a save that a review request overtook is stale and keeps the request', async () => {
+    const { repo } = setup()
+    await repo.update('contact-info', '_', { data: { phone: '1' } }, null)
+    const racing = new ContentRepo(
+      racingDb(env.DB, () => repo.requestReview('contact-info', '_', 'u3')),
+      config,
+      { now: clock() },
+    )
+    const late = racing.update('contact-info', '_', { data: { phone: '2' } }, null)
+    expect((await rejection(late)).details).toMatchObject({ reason: 'stale_entry' })
+    const doc = await repo.getDocument('contact-info', '_')
+    expect(doc?.reviewRequestedBy).toBe('u3')
+    expect(doc?.data.phone).toBe('1')
+  })
+})
+
+describe('draft locale rows left without their draft main row', () => {
+  it('a singleton with such a row and no main row can be saved again', async () => {
+    const { repo } = setup()
+    const both = { en: { address: 'Street' }, vi: { address: 'Pho' } }
+    await repo.update('contact-info', '_', { data: { phone: '1' }, locales: both }, null)
+    // As a write race of an earlier version could leave it.
+    await env.DB.prepare('DELETE FROM c_contact_info__draft').run()
+    expect(await repo.getDocument('contact-info', '_')).toBeNull()
+
+    const en = (address: string) => ({ data: { phone: '2' }, locales: { en: { address } } })
+    // Two racing first saves: the second is stale.
+    let first: EntryDocument | null = null
+    const racing = new ContentRepo(
+      racingDb(env.DB, async () => {
+        first = await repo.update('contact-info', '_', en('New street'), 'u2')
+      }),
+      config,
+      { now: clock() },
+    )
+    const late = await rejection(racing.update('contact-info', '_', en('Late'), null))
+    expect(late.details).toMatchObject({ reason: 'stale_entry', updatedBy: 'u2' })
+
+    // The save replaces the language it names; the other one is a draft of the entry again.
+    const doc = await repo.getDocument('contact-info', '_')
+    expect(doc).toEqual(first)
+    expect(doc?.locales).toEqual({ en: { address: 'New street' }, vi: { address: 'Pho' } })
+    expect(doc?.status).toEqual({ en: 'draft', vi: 'draft' })
+
+    const second = await repo.update('contact-info', '_', en('Third street'), null)
+    expect(second.locales.en?.address).toBe('Third street')
+    const live = await repo.publish('contact-info', '_', 'all', null)
+    expect(live.status).toEqual({ en: 'published', vi: 'published' })
+  })
+
+  it('a full unpublish that a publish of one overtook is stale and loses nothing', async () => {
+    const { repo } = setup()
+    const both = { en: { title: 'E' }, vi: { title: 'V' } }
+    const { id } = await repo.create('projects', { locales: both }, null)
+    await repo.publish('projects', id, 'all', null)
+    await repo.update('projects', id, { locales: both }, null)
+    await repo.unpublish('projects', id, ['en'], null)
+    // As a write race of an earlier version could leave it.
+    await env.DB.prepare('DELETE FROM c_projects__draft WHERE id = ?').bind(id).run()
+    const racing = new ContentRepo(
+      racingDb(env.DB, () => repo.publish('projects', id, ['en'], 'u2')),
+      config,
+      { now: clock() },
+    )
+    const late = await rejection(racing.unpublish('projects', id, 'all', null))
+    expect(late.details).toMatchObject({ reason: 'stale_entry', updatedBy: 'u2' })
+    const doc = await repo.getDocument('projects', id)
+    expect(doc?.status).toEqual({ en: 'published', vi: 'changed' })
+    expect(await count('c_projects', id)).toBe(1)
   })
 })

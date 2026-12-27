@@ -1,5 +1,6 @@
 import { auditSystemTables } from '../audit/schema'
 import { systemSchema } from '../auth/schema'
+import { contentSystemTables } from '../content/counters'
 import type { ResolvedCollection, ResolvedConfig } from '../content/resolve'
 import type { FieldDef } from '../fields/types'
 import { formSystemTables, formTables } from '../forms/schema'
@@ -44,6 +45,24 @@ export function index(table: string, columns: string[], unique: boolean): IndexS
   return { name: `${unique ? 'ux' : 'ix'}_${table}__${columns.join('_')}`, columns, unique }
 }
 
+/**
+ * The live main row's sort columns copied into the live locale table, by main column. A list in
+ * a locale that few entries have selects its page through an index on (locale, copy, entry_id),
+ * reading only the entries that have the locale. The `__` keeps the names clear of field names.
+ */
+export const LOCALE_SORT_COPIES = {
+  created_at: 'main__created_at',
+  published_at: 'main__published_at',
+} as const
+
+/**
+ * Whether the live locale table of `c` holds `LOCALE_SORT_COPIES`: a collection whose lists read
+ * locale rows (it has localized fields). A singleton is never listed.
+ */
+export function hasLocaleSortCopies(c: ResolvedCollection): boolean {
+  return !c.singleton && c.localizedFields.length > 0
+}
+
 function fieldsOf(c: ResolvedCollection, names: string[]): ColumnSpec[] {
   return names.flatMap((n) => fieldColumns(n, c.fields[n] as FieldDef))
 }
@@ -71,26 +90,45 @@ function collectionSpecs(c: ResolvedCollection): TableSpec[] {
     primaryKey: ['id'],
     indexes: [
       ...(live && sharedSlug ? [index(name, [sharedSlug], true)] : []),
-      index(name, ['created_at'], false),
-      // Live lists newest-published first (feeds) read their page through it.
-      ...(live && !c.singleton ? [index(name, ['published_at'], false)] : []),
+      // Every default sort reads its page through one of these. The id tie-breaker makes the
+      // order total, so a page boundary never repeats or skips an entry whose time is shared.
+      ...(c.singleton
+        ? []
+        : [
+            index(name, ['created_at', 'id'], false),
+            index(name, ['published_at', 'id'], false),
+            index(name, ['updated_at', 'id'], false),
+            ...(live ? [] : [index(name, ['review_requested_at', 'id'], false)]),
+            // An anonymous filter on a `filterable` field reads its newest page through this.
+            ...(live
+              ? c.filterableFields.map((f) => index(name, [f, 'created_at', 'id'], false))
+              : []),
+          ]),
     ],
   })
 
-  const locales = (name: string, live: boolean): TableSpec => ({
-    name,
-    kind: 'table',
-    columns: [
-      text('entry_id', true),
-      text('locale', true),
-      text('updated_at'),
-      ...(live ? [text('published_at')] : []),
-      ...fieldsOf(c, c.localizedFields),
-    ],
-    primaryKey: ['entry_id', 'locale'],
-    indexes:
-      live && slugLocalized && c.slugField ? [index(name, ['locale', c.slugField], true)] : [],
-  })
+  const locales = (name: string, live: boolean): TableSpec => {
+    const copies = live && hasLocaleSortCopies(c) ? Object.values(LOCALE_SORT_COPIES) : []
+    return {
+      name,
+      kind: 'table',
+      columns: [
+        text('entry_id', true),
+        text('locale', true),
+        text('updated_at'),
+        ...(live ? [text('published_at')] : []),
+        ...fieldsOf(c, c.localizedFields),
+        ...copies.map((copy) => text(copy)),
+      ],
+      primaryKey: ['entry_id', 'locale'],
+      indexes: [
+        ...(live && slugLocalized && c.slugField
+          ? [index(name, ['locale', c.slugField], true)]
+          : []),
+        ...copies.map((copy) => index(name, ['locale', copy, 'entry_id'], false)),
+      ],
+    }
+  }
 
   const relation = (name: string): TableSpec => ({
     name,
@@ -137,6 +175,7 @@ export function allTablesFor(config: ResolvedConfig): TableSpec[] {
     ...auditSystemTables(),
     ...mediaSystemTables(),
     ...formSystemTables(),
+    ...contentSystemTables(),
     ...schemaFor(config),
     ...formTables(config),
     ...config.plugins.flatMap((p) => p.tables ?? []),

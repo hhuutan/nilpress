@@ -722,7 +722,7 @@ describe('nilpress restore', () => {
     expect((await calls(s)).some((c) => c.argv.includes('--file'))).toBe(false)
   })
 
-  it('ends with reindex and purge', async () => {
+  it('restore runs reindex, counters recount and cache purge', async () => {
     const s = await site()
     const r = await backup(s)
     expect(r.code).toBe(0)
@@ -754,8 +754,57 @@ describe('nilpress restore', () => {
     expect(seen).toEqual([
       'POST /api/v1/system/reindex Bearer np_secret',
       'POST /api/v1/system/reindex Bearer np_secret',
+      'POST /api/v1/system/counters/recount Bearer np_secret',
       'POST /api/v1/system/cache/purge Bearer np_secret',
     ])
+  })
+
+  it.each([
+    [
+      'starts the reindex again when it gave up on old rows',
+      409,
+      'nilpress reindex --url URL\n',
+      'Stop what keeps writing search rows of an older version',
+    ],
+    [
+      'goes on with the reindex after another error',
+      500,
+      'nilpress reindex --cursor projects:~old:20:7 --url URL\n',
+      'Continue with',
+    ],
+  ])('prints the command that %s', async (_name, status, command, words) => {
+    const s = await site()
+    const r = await backup(s)
+    expect(r.code).toBe(0)
+    let calls = 0
+    const server = createServer((req, res) => {
+      req.resume()
+      req.on('end', () => {
+        const first = ++calls === 1
+        res.writeHead(first ? 200 : status, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify(
+            first
+              ? { processed: 50, cursor: 'projects:~old:20:7' }
+              : { error: { code: 'x', message: 'the reason' } },
+          ),
+        )
+      })
+    })
+    servers.push(server)
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const restored = await cli(s, ['restore', r.file, '--url', url], s.target, {
+      NILPRESS_TOKEN: 'np_secret',
+    })
+    expect(restored.code).toBe(1)
+    expect(calls).toBe(2)
+    expect(restored.stderr).toContain('the reason')
+    expect(restored.stderr).toContain(words)
+    expect(restored.stderr).toContain(`\n  ${command.replace('URL', url)}`)
+    expect(restored.stderr).toContain(
+      `then run nilpress counters recount --url ${url} and nilpress cache purge --url ${url}.`,
+    )
   })
 
   it.each([
@@ -781,12 +830,16 @@ describe('nilpress restore', () => {
     expect(log.some((c) => c.argv.includes('--file'))).toBe(false)
   })
 
-  it('prints the reindex and purge commands without a token', async () => {
+  it('prints the reindex, recount and purge commands without a token', async () => {
     const s = await site()
     const r = await backup(s)
+    expect(await readFile(r.file, 'utf8')).toContain(
+      'then run nilpress reindex, nilpress counters recount and nilpress cache purge.',
+    )
     const restored = await cli(s, ['restore', r.file], s.target)
     expect(restored.code).toBe(0)
     expect(restored.stdout).toContain('nilpress reindex')
+    expect(restored.stdout).toContain('nilpress counters recount')
     expect(restored.stdout).toContain('nilpress cache purge')
     expect(restored.stdout).toMatch(/Search stays empty/)
   })

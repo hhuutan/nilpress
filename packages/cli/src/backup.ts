@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util'
 import type { CommandContext, Io } from './cli.ts'
 import { isObject, loadProject } from './config.ts'
 import { ProjectError, UsageError } from './errors.ts'
-import { formatPurge, purgeCache, runBatches, type SystemTarget } from './maintenance.ts'
+import { formatPurge, howToGoOn, purgeCache, runBatches, type SystemTarget } from './maintenance.ts'
 import {
   AUX_TARGET,
   databaseName,
@@ -380,7 +380,7 @@ function header(db: DatabaseRef, version: string, created: string): string {
     '-- WARNING: this file contains password hashes, API-token hashes, passkey public keys,',
     '-- user emails and form submissions. Keep it private.',
     '-- R2 objects are not included: media and form attachments live in R2, back them up separately.',
-    '-- Restore with nilpress restore <file>, then run nilpress reindex and nilpress cache purge.',
+    '-- Restore with nilpress restore <file>, then run nilpress reindex, nilpress counters recount and nilpress cache purge.',
     '',
   ].join('\n')
 }
@@ -961,7 +961,7 @@ export async function restoreBackupCommand({ args, io }: CommandContext): Promis
   const project = await loadProject(io.cwd)
   const binding = restoreBinding(dbOption, header)
   const db: DatabaseRef = { binding, database: databaseName(project, binding), mode }
-  // The reindex and purge step sends the token: refuse a target it cannot go to before anything changes.
+  // The reindex, recount and purge step sends the token: refuse a target it cannot go to before anything changes.
   const sendTo = origin ?? (mode === 'remote' ? project.config.site.url : undefined)
   if (io.env.NILPRESS_TOKEN && sendTo !== undefined && binding === MAIN_TARGET.binding) {
     sendableOrigin(sendTo, v.url === undefined ? 'config' : 'flag')
@@ -1016,7 +1016,7 @@ export async function restoreBackupCommand({ args, io }: CommandContext): Promis
   )
 }
 
-/** Rebuilds search and purges the cache over HTTP, or prints the two commands to run. */
+/** Rebuilds search and the counters and purges the cache over HTTP, or prints the commands to run. */
 async function finishRestore(
   mode: Mode,
   url: string | undefined,
@@ -1032,6 +1032,7 @@ async function finishRestore(
       [
         'Search stays empty and the edge cache stays old until these have run:',
         `  nilpress reindex${shownUrl}`,
+        `  nilpress counters recount${shownUrl}`,
         `  nilpress cache purge${shownUrl}`,
         `(They need NILPRESS_TOKEN, an API token with settings.manage${mode === 'local' && givenUrl === undefined ? ', and the local site running: use its port' : ''}.)`,
         '',
@@ -1045,7 +1046,7 @@ async function finishRestore(
   } catch (err) {
     if (!(err instanceof UsageError)) throw err
     io.stderr.write(
-      `The backup is restored, but the reindex and cache purge were not sent: ${err.message}\nPass --url <real origin> to nilpress reindex and nilpress cache purge.\n`,
+      `The backup is restored, but the reindex, counter recount and cache purge were not sent: ${err.message}\nPass --url <real origin> to nilpress reindex, nilpress counters recount and nilpress cache purge.\n`,
     )
     return 1
   }
@@ -1053,18 +1054,27 @@ async function finishRestore(
     io.stdout.write(`reindex: processed ${b.processed} (${b.total} so far)\n`),
   )
   if (r.error !== undefined) {
+    const { words, cursor } = howToGoOn(r)
     io.stderr.write(
-      `${r.error}\nThe backup is restored, but the reindex stopped after ${r.processed} entries. Continue with:\n  nilpress reindex${r.failedAt === null ? '' : ` --cursor ${r.failedAt}`}${urlArg}\nthen run nilpress cache purge${urlArg}.\n`,
+      `${r.error}\nThe backup is restored, but the reindex stopped after ${r.processed} entries. ${words}\n  nilpress reindex${cursor === null ? '' : ` --cursor ${cursor}`}${urlArg}\nthen run nilpress counters recount${urlArg} and nilpress cache purge${urlArg}.\n`,
     )
     return 1
   }
   io.stdout.write(`Reindexed ${r.processed} entries.\n`)
+  const counted = await runBatches(target, 'counters/recount', {})
+  if (counted.error !== undefined) {
+    io.stderr.write(
+      `${counted.error}\nThe backup is restored and reindexed, but the counter recount stopped after ${counted.processed} entries. Continue with:\n  nilpress counters recount${counted.failedAt === null ? '' : ` --cursor ${counted.failedAt}`}${urlArg}\nthen run nilpress cache purge${urlArg}.\n`,
+    )
+    return 1
+  }
+  io.stdout.write(`Recounted ${counted.processed} entries.\n`)
   try {
     const p = await purgeCache(target)
     io.stdout.write(`${formatPurge(p)}\n`)
   } catch (err) {
     io.stderr.write(
-      `The backup is restored and reindexed, but the cache purge failed: ${(err as Error).message}\nRun nilpress cache purge${urlArg}.\n`,
+      `The backup is restored, reindexed and recounted, but the cache purge failed: ${(err as Error).message}\nRun nilpress cache purge${urlArg}.\n`,
     )
     return 1
   }

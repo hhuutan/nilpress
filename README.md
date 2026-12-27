@@ -69,6 +69,7 @@ locally, before any Cloudflare resource exists. To go live, see
 - [Configuration](docs/configuration.md): every setting of `nilpress.config.ts`.
 - [Content types](docs/content-types.md): declare collections and fields.
 - [Themes](docs/themes.md): render pages, and eject or write a theme.
+- [Content API](docs/api.md): list a collection's entries as JSON, page by cursor or offset.
 - [Plugins](docs/plugins.md): use and write plugins.
 - [Deployment](docs/deployment.md): create the Cloudflare resources and go live.
 - [The Workers Free plan contract](docs/free-plan.md): what Nilpress targets on the free plan (0.1.0-beta.1 did not pass its gates), and how to measure your theme.

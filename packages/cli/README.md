@@ -4,7 +4,7 @@
 
 The command line of Nilpress: `dev`, `build`, `migrate generate`, `migrate apply`, `deploy`,
 `doctor`, `user create`, `user set-password`, `backup`, `restore`, `reindex`, `paths reconcile`,
-`cache purge`, `theme eject` and `bench`.
+`counters recount`, `cache purge`, `theme eject` and `bench`.
 
 ```sh
 npx nilpress --help

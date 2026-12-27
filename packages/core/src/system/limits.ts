@@ -6,8 +6,8 @@ import freeLimits from './free-limits.json' with { type: 'json' }
  * - `relationsPerPage`: the most related entries a page renders (the rest are cut, in field order);
  * - `searchResults`: the results the search page shows, and reads from each collection;
  * - `sitemapChunk`: the URLs in one sitemap file;
- * - `maintenanceBatch`: the entries one maintenance call (reindex, path reconcile) processes,
- *   which stops after the entry whose FTS text passes `maintenanceBytes`;
+ * - `maintenanceBatch`: the entries one maintenance call (reindex, path reconcile, counter
+ *   recount) processes; a reindex stops after the entry whose FTS text passes `maintenanceBytes`;
  * - `csvChunkRows`: the rows one request of the form CSV export reads;
  * - `richTextBytes`: the largest rich text value (its JSON) in one locale of an entry;
  * - `jsonBodyBytes`: the largest JSON request body (never buffered above it);

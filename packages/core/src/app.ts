@@ -177,6 +177,11 @@ export interface CreateAppOptions {
    * is not on `workers.dev`, else `null`.
    */
   purgeClient?: PurgeClient | null
+  /**
+   * Development mode (default `false`): a theme read that may scan its collection is warned
+   * about in the console (docs/themes.md, "What a read costs"). `nilpress dev` sets it.
+   */
+  dev?: boolean
 }
 
 /**
@@ -244,12 +249,15 @@ export function createApp(
   return buildApp(input, opts, { plugins: true })
 }
 
-/** The app of the startup warm-up: `createApp` without any plugin code (`InternalAppOptions`). */
+/**
+ * The app of the startup warm-up: `createApp` without any plugin code (`InternalAppOptions`),
+ * and never in development mode: its pages must neither log a warning nor use it up.
+ */
 export function createWarmUpApp(
   input: NilpressConfigInput,
   opts: CreateAppOptions,
 ): Hono<NilpressAppEnv> & { precomputed: Readonly<Precomputed> } {
-  return buildApp(input, opts, { plugins: false })
+  return buildApp(input, { ...opts, dev: false }, { plugins: false })
 }
 
 function buildApp(
@@ -493,6 +501,7 @@ function buildApp(
         cacheVersion: opts.cacheVersion,
         assetManifest: opts.assetManifest,
         purgeClientFor,
+        dev: opts.dev,
       }),
     )
   }

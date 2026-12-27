@@ -15,14 +15,15 @@ import { afterResponse } from '../util/after-response'
 import { foldText } from '../util/text'
 
 /** The query params the content read routes depend on, besides `where[<field>]`. */
-const KEPT_PARAMS = new Set(['locale', 'sort', 'limit', 'offset', 'q', 'ids', 'count'])
+const KEPT_PARAMS = new Set(['locale', 'sort', 'limit', 'offset', 'after', 'q', 'ids', 'count'])
 const WHERE_PARAM = /^where\[.+\]$/
 const JSON_HEADERS = { 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff' }
 
 /**
  * The cache key of an anonymous API read: the site origin, the path and the params the routes
- * read (`locale`, `sort`, `limit`, `offset`, `q` folded, `ids`, `count`, `where[<field>]`) in
- * name order, then `nv=<cacheVersion>` when set. Every other param is dropped, since no route reads it.
+ * read (`locale`, `sort`, `limit`, `offset`, `after`, `q` folded, `ids`, `count`,
+ * `where[<field>]`) in name order, then `nv=<cacheVersion>` when set. Every other param is
+ * dropped, since no route reads it.
  */
 export function apiCacheKey(config: ResolvedConfig, url: URL, cacheVersion?: string): string {
   const search = new URLSearchParams()

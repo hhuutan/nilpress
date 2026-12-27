@@ -5,7 +5,8 @@ import { createApp } from '../src/app'
 import { ANONYMOUS, type Principal } from '../src/auth/principal'
 import { defineCollection, defineConfig } from '../src/content/define'
 import { ContentRepo } from '../src/content/repo'
-import { resolveConfig } from '../src/content/resolve'
+import { type ResolvedCollection, resolveConfig } from '../src/content/resolve'
+import { countEntries } from '../src/content/summaries'
 import type { CollectionCounts, EntryDocument } from '../src/content/types'
 import { images, select, text, textarea } from '../src/fields/builders'
 import { attachments, defineForm, phone } from '../src/forms/define'
@@ -384,6 +385,18 @@ describe('GET /collections/:c/counts', () => {
     const res = await call('GET', '/collections/notes/counts', { perms: OWNER, app: planApp })
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ total: 2, notLive: 1, inReview: 0, published: 1, missing: {} })
+    // Its entries have locale rows but no locale counters: these totals count the matches.
+    for (const [query, total] of [
+      ['hasLocale=en', 2],
+      ['missingLocale=en', 0],
+      ['missingLocale=vi', 2],
+    ] as const) {
+      const list = await call('GET', `/collections/notes?locale=*&${query}`, {
+        perms: OWNER,
+        app: planApp,
+      })
+      expect(list.body.total, query).toBe(total)
+    }
   })
 
   it('counts every entry as published in a collection without drafts', async () => {
@@ -399,6 +412,109 @@ describe('GET /collections/:c/counts', () => {
       published: 1,
       missing: { en: 0, vi: 1 },
     })
+  })
+})
+
+describe('totals from the counters', () => {
+  const list = async (query: string) => {
+    const res = await call('GET', `/collections/projects?locale=*${query}`, { perms: EDITOR })
+    expect(res.status, query).toBe(200)
+    return res.body.total as number
+  }
+  const set = (key: string, n: number) =>
+    db
+      .prepare("UPDATE np_counters SET n = ? WHERE collection = 'projects' AND key = ?")
+      .bind(n, key)
+
+  it('single-filter totals come from the counters, combinations and q from COUNT(*)', async () => {
+    const e = await fourEntries()
+    await repo.requestReview('projects', e.draftOnly.id, 'writer')
+    await db.batch([
+      set('total', 90),
+      set('notLive', 70),
+      set('published', 60),
+      set('inReview', 50),
+      set('locale:vi', 40),
+      // The rows of a recount in progress are not counters.
+      db.prepare("INSERT INTO np_counters VALUES ('projects', '~total', 7)"),
+    ])
+
+    expect(await list('')).toBe(90)
+    expect(await list('&status=unpublished')).toBe(70)
+    expect(await list('&status=published')).toBe(60)
+    expect(await list('&review=requested')).toBe(50)
+    expect(await list('&hasLocale=vi')).toBe(40)
+    expect(await list('&missingLocale=vi')).toBe(50)
+    const res = await call('GET', '/collections/projects/counts', { perms: EDITOR })
+    expect(res.body).toEqual({
+      total: 90,
+      notLive: 70,
+      inReview: 50,
+      published: 60,
+      missing: { en: 87, vi: 50 },
+    })
+
+    expect(await list('&status=published&hasLocale=vi')).toBe(0)
+    expect(await list('&status=unpublished&hasLocale=vi')).toBe(1)
+    expect(await list('&q=draft')).toBe(1)
+    expect(await list(`&ids=${e.draftOnly.id}`)).toBe(1)
+  })
+
+  it('lists as unpublished the entries counted as not live, in every state and order', async () => {
+    const e = await fourEntries()
+    // Published in `en` with a draft in `vi` only.
+    const partly = await project({ en: { title: 'Partly', slug: 'partly' } })
+    await repo.publish('projects', partly.id, ['en'], 'user-1')
+    await repo.update('projects', partly.id, { locales: { vi: { title: 'Một phần' } } }, 'user-1')
+    const col = config.collections.get('projects') as ResolvedCollection
+
+    const check = async (expected: string[]) => {
+      const counted = await countEntries(
+        { db, locales: config.locales, collection: () => col },
+        'projects',
+      )
+      expect(counted.notLive).toBe(expected.length)
+      for (const sort of ['-updated_at', '-created_at']) {
+        const query = `/collections/projects?locale=*&status=unpublished&sort=${sort}`
+        const all = await call('GET', query, { perms: EDITOR })
+        expect(sortedIds(all.body.items), sort).toEqual([...expected].sort())
+        expect(all.body.total, sort).toBe(expected.length)
+        const key = sort === '-updated_at' ? 'updatedAt' : 'createdAt'
+        // Pages of two, put together, are the whole list in its order.
+        const paged: string[] = []
+        for (let offset = 0; offset < expected.length; offset += 2) {
+          const page = await call('GET', `${query}&limit=2&offset=${offset}`, { perms: EDITOR })
+          paged.push(...ids(page.body.items))
+        }
+        expect(paged, key).toEqual(ids(all.body.items))
+      }
+      // Counted from the matches, as a combination of filters is.
+      const combined = await call(
+        'GET',
+        '/collections/projects?locale=*&status=unpublished&missingLocale=vi',
+        { perms: EDITOR },
+      )
+      expect(combined.body.total).toBe(combined.body.items.length)
+    }
+
+    await check([e.draftOnly.id, e.changed.id, e.viOnly.id, partly.id])
+  })
+
+  it('counts an entry with a draft-only locale row as the list does', async () => {
+    const e = await fourEntries()
+    await repo.update(
+      'projects',
+      e.published.id,
+      { locales: { vi: { title: 'Đã đăng', slug: 'da-dang' } } },
+      'user-1',
+    )
+    const total = async (query: string) => {
+      const res = await call('GET', `/collections/projects?locale=*${query}`, { perms: EDITOR })
+      expect(res.body.items, query).toHaveLength(res.body.total)
+      return res.body.total as number
+    }
+    expect(await total('&hasLocale=vi')).toBe(2)
+    expect(await total('&missingLocale=vi')).toBe(2)
   })
 })
 
@@ -431,7 +547,9 @@ describe('ids and count', () => {
 
   it('skips the count with count=false', async () => {
     await fourEntries()
-    const live = await call('GET', '/collections/projects?count=false')
+    const live = await call('GET', '/collections/projects?count=false', {
+      perms: 'projects.read',
+    })
     expect(live.body).toMatchObject({ total: null })
     expect(live.body.items).toHaveLength(2)
     const admin = await call('GET', '/collections/projects?locale=*&count=false', {
@@ -696,6 +814,23 @@ describe('GET /admin/dashboard', () => {
       attachments: 2,
     })
     expect((await call('GET', '/admin/dashboard')).status).toBe(401)
+  })
+
+  it("the dashboard's review total is the counters' inReview", async () => {
+    await seed()
+    await db.batch([
+      db.prepare("UPDATE np_counters SET n = 7 WHERE collection = 'projects' AND key = 'inReview'"),
+      db.prepare("INSERT INTO np_counters VALUES ('projects', '~inReview', 30)"),
+    ])
+    const total = async (perms: string) =>
+      (await call('GET', '/admin/dashboard', { perms })).body.reviews.total
+    expect(await total(PUBLISHER)).toBe(7)
+    // Only the collections the caller can publish.
+    expect(await total('contact-info.*')).toBe(0)
+    // A singleton has no counters: its request is counted from its row.
+    await repo.update('contact-info', '_', { data: { phone: '0900' } }, 'ed-1')
+    await repo.requestReview('contact-info', '_', 'ed-1')
+    expect(await total(PUBLISHER)).toBe(8)
   })
 
   it('stops at 40 statements and says the dashboard is truncated', async () => {

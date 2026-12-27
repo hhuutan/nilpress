@@ -1,3 +1,4 @@
+import { type ScanReason, scanReasons } from '../content/indexed'
 import type { ContentRepo } from '../content/repo'
 import {
   type LiveLocaleRow,
@@ -38,6 +39,37 @@ function warnRelationsCut(limit: number): void {
   warnedRelations = true
   console.warn(
     `Nilpress: a page has more than ${limit} related entries; the rest are not rendered (limits.relationsPerPage)`,
+  )
+}
+
+/** The collections and reasons `warnThemeScan` has logged in this isolate. */
+const warnedScans = new Set<string>()
+
+function scanText(reason: ScanReason): string {
+  switch (reason.kind) {
+    case 'filter':
+      return `filters on "${reason.field}", which is not filterable`
+    case 'sort':
+      return `sorts by "${reason.sort}", which has no index`
+    case 'combination':
+      return 'combines filters, or a filter with a sort other than -created_at'
+    case 'count':
+      return 'counts every entry (count: true)'
+    case 'search':
+      return `combines a search (q) with ${reason.with === 'filter' ? 'a filter' : reason.with === 'ids' ? 'ids' : 'a sort other than created_at'}`
+    case 'offset':
+      return `skips more than ${reason.max} entries (offset)`
+  }
+}
+
+/** Logs once per collection and reasons per isolate: a theme read may scan its collection. */
+function warnThemeScan(collection: string, reasons: ScanReason[]): void {
+  const why = reasons.map(scanText).join('; ')
+  const key = `${collection}\n${why}`
+  if (warnedScans.has(key)) return
+  warnedScans.add(key)
+  console.warn(
+    `Nilpress (dev): a theme read of "${collection}" ${why}: its cost grows with the collection (see docs/themes.md#what-a-read-costs)`,
   )
 }
 
@@ -82,9 +114,15 @@ function capRelations(col: ResolvedCollection, views: EntryView[], limit: number
 
 /**
  * A list query of a loader: the version is the loader's, the locale defaults to its own. A list
- * without its total reads one entry past the page, so it always knows `hasNext`.
+ * without its total reads one entry past the page, so it always knows `hasNext`. A theme pages
+ * by number (`offset`), not by cursor (`after`, an API parameter).
  */
-export type LoaderListQuery = Omit<ListQuery, 'locale' | 'version' | 'peek'> & { locale?: string }
+export type LoaderListQuery = Omit<
+  ListQuery,
+  'locale' | 'version' | 'peek' | 'after' | 'search'
+> & {
+  locale?: string
+}
 
 /**
  * Reads content for one render, and records a cache tag for everything it reads:
@@ -103,6 +141,9 @@ export type LoaderListQuery = Omit<ListQuery, 'locale' | 'version' | 'peek'> & {
  *
  * A loader seeded with a page's planned reads (`seed`) answers the calls those reads match
  * without D1, and records the same tags.
+ *
+ * With `dev` (development mode), a `list` or `summaries` call that may read rows in proportion
+ * to the size of its collection (`scanReasons`) is warned about; it is never refused.
  */
 export class DataLoader {
   /** The locale reads use when none is given: the render locale. */
@@ -111,6 +152,7 @@ export class DataLoader {
   readonly config: ResolvedConfig
   private readonly draftFor: (collection: string) => boolean
   private readonly host: string
+  private readonly dev: boolean
   private readonly recorded = new Set<string>()
   private readonly resolver: MediaResolver
   private readonly views = new Map<string, EntryView | null>()
@@ -124,11 +166,13 @@ export class DataLoader {
     draftFor: (collection: string) => boolean,
     host: string,
     locale: string = config.locales.default,
+    options: { dev?: boolean | undefined } = {},
   ) {
     this.repo = repo
     this.config = config
     this.draftFor = draftFor
     this.host = host
+    this.dev = options.dev === true
     this.locale = locale
     this.resolver = new MediaResolver(repo.db, config, locale)
   }
@@ -167,6 +211,7 @@ export class DataLoader {
   async list(collection: string, query: LoaderListQuery = {}): Promise<LoadedList> {
     this.record(`c:${collection}`)
     const full = loaderListQuery(query, this.locale, this.versionOf(collection))
+    this.checkScan(collection, full)
     const page =
       this.lists.get(listKey(collection, full)) ?? (await this.readList(collection, full))
     return { ...page, items: await this.resolved(collection, page.items) }
@@ -185,10 +230,20 @@ export class DataLoader {
   ): Promise<LoadedList> {
     this.record(`c:${collection}`)
     const full = loaderListQuery(query, this.locale, this.versionOf(collection))
+    this.checkScan(collection, full)
     const page =
       this.lists.get(listKey(collection, full, summary)) ??
       (await this.readList(collection, full, summary))
     return { ...page, items: await this.resolved(collection, page.items) }
+  }
+
+  /** In development, warns about a list that may scan its collection. */
+  private checkScan(collection: string, query: ListQuery): void {
+    if (!this.dev) return
+    const col = this.config.collections.get(collection)
+    if (col === undefined) return
+    const reasons = scanReasons(col, query)
+    if (reasons.length > 0) warnThemeScan(collection, reasons)
   }
 
   /** A list page read through the repository; the loader's queries always count or peek. */
@@ -198,7 +253,7 @@ export class DataLoader {
     summary?: Summary,
   ): Promise<LoadedList> {
     const page = await this.repo.list(collection, query, summary)
-    return { ...page, hasNext: page.hasNext ?? false }
+    return { items: page.items, total: page.total, hasNext: page.hasNext ?? false }
   }
 
   async get(collection: string, ref: ViewRef, locale?: string): Promise<EntryView | null> {

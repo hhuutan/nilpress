@@ -120,6 +120,19 @@ function dashboardParts(col: ResolvedCollection, p: Caller): SummaryPart[] {
 }
 
 /**
+ * The review requests the collections' counters hold together. A recount's `~<key>` rows have
+ * other keys.
+ */
+function inReviewStatement(db: D1Database, cols: ResolvedCollection[]): D1PreparedStatement {
+  return db
+    .prepare(
+      "SELECT COALESCE(SUM(n), 0) AS n FROM np_counters WHERE key = 'inReview' " +
+        'AND collection IN (SELECT value FROM json_each(?))',
+    )
+    .bind(JSON.stringify(cols.map((col) => col.name)))
+}
+
+/**
  * Runs the dashboard reads: the first `formCount` statements on `aux`, the rest on `main`, in
  * one batch when both are the same database.
  */
@@ -204,11 +217,17 @@ export function adminReadRoutes(config: ResolvedConfig): Hono<NilpressAppEnv> {
     const rights = collections.map((col) => rightsIn(caller, col))
     const drafted = rights.filter((r) => r.drafts)
 
-    // Forms first, then collections in config order, until the statement budget is spent.
+    // The review total comes from the counters of the collections the caller can publish.
+    const counted = collections.filter(
+      (col) => col.drafts && !col.singleton && can(caller, col.access.publish),
+    )
+
+    // Forms first, then the review counters, then collections in config order, until the
+    // statement budget is spent.
     // Submissions live in the aux database (`DB_AUX` with `auxDatabase`): a separate batch.
     const aux = c.get('aux')
     const stmts: D1PreparedStatement[] = []
-    const read: ({ form: ResolvedForm } | { col: ResolvedCollection })[] = []
+    const read: ({ form: ResolvedForm } | { col: ResolvedCollection } | 'inReview')[] = []
     let truncated = false
     for (const form of forms) {
       if (stmts.length === DASHBOARD_MAX_STATEMENTS) {
@@ -227,6 +246,14 @@ export function adminReadRoutes(config: ResolvedConfig): Hono<NilpressAppEnv> {
       )
       read.push({ form })
     }
+    if (counted.length > 0) {
+      if (stmts.length === DASHBOARD_MAX_STATEMENTS) {
+        truncated = true
+      } else {
+        stmts.push(inReviewStatement(ctx.db, counted))
+        read.push('inReview')
+      }
+    }
     for (const col of collections) {
       const parts = dashboardParts(col, caller)
       if (parts.length === 0) continue
@@ -237,7 +264,7 @@ export function adminReadRoutes(config: ResolvedConfig): Hono<NilpressAppEnv> {
       stmts.push(summaryStatement(ctx, col, parts))
       read.push({ col })
     }
-    const formCount = read.filter((source) => 'form' in source).length
+    const formCount = read.filter((source) => source !== 'inReview' && 'form' in source).length
     const results = await dashboardBatches(ctx.db, aux, stmts, formCount)
 
     const submissions: NonNullable<AdminDashboard['submissions']> = []
@@ -250,6 +277,10 @@ export function adminReadRoutes(config: ResolvedConfig): Hono<NilpressAppEnv> {
     let reviewTotal = 0
     read.forEach((source, i) => {
       const rows = results[i]?.results ?? []
+      if (source === 'inReview') {
+        reviewTotal += Number(rows[0]?.n ?? 0)
+        return
+      }
       if ('form' in source) {
         const { form } = source
         submissions.push({
@@ -260,13 +291,10 @@ export function adminReadRoutes(config: ResolvedConfig): Hono<NilpressAppEnv> {
         })
         return
       }
-      let counted = false
       for (const row of rows) {
         const block = String(row._block)
-        if (block === 'reviews' && !counted) {
-          reviewTotal += Number(row._total ?? 0)
-          counted = true
-        }
+        // A singleton has no counters: its one request is the row itself.
+        if (block === 'reviews' && source.col.singleton) reviewTotal += 1
         blocks[block]?.push(toSummary(ctx, source.col, row))
       }
     })

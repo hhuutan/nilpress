@@ -37,16 +37,26 @@
       ],
       "indexes": [
         {
-          "name": "ix_c_categories__created_at",
+          "name": "ix_c_categories__created_at_id",
           "columns": [
-            "created_at"
+            "created_at",
+            "id"
           ],
           "unique": false
         },
         {
-          "name": "ix_c_categories__published_at",
+          "name": "ix_c_categories__published_at_id",
           "columns": [
-            "published_at"
+            "published_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_categories__updated_at_id",
+          "columns": [
+            "updated_at",
+            "id"
           ],
           "unique": false
         }
@@ -96,9 +106,34 @@
       ],
       "indexes": [
         {
-          "name": "ix_c_categories__draft__created_at",
+          "name": "ix_c_categories__draft__created_at_id",
           "columns": [
-            "created_at"
+            "created_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_categories__draft__published_at_id",
+          "columns": [
+            "published_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_categories__draft__review_requested_at_id",
+          "columns": [
+            "review_requested_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_categories__draft__updated_at_id",
+          "columns": [
+            "updated_at",
+            "id"
           ],
           "unique": false
         }
@@ -134,6 +169,14 @@
         {
           "name": "slug",
           "type": "TEXT"
+        },
+        {
+          "name": "main__created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "main__published_at",
+          "type": "TEXT"
         }
       ],
       "primaryKey": [
@@ -141,6 +184,24 @@
         "locale"
       ],
       "indexes": [
+        {
+          "name": "ix_c_categories_locales__locale_main__created_at_entry_id",
+          "columns": [
+            "locale",
+            "main__created_at",
+            "entry_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_categories_locales__locale_main__published_at_entry_id",
+          "columns": [
+            "locale",
+            "main__published_at",
+            "entry_id"
+          ],
+          "unique": false
+        },
         {
           "name": "ux_c_categories_locales__locale_slug",
           "columns": [
@@ -219,15 +280,7 @@
       "primaryKey": [
         "id"
       ],
-      "indexes": [
-        {
-          "name": "ix_c_contact_info__created_at",
-          "columns": [
-            "created_at"
-          ],
-          "unique": false
-        }
-      ]
+      "indexes": []
     },
     {
       "name": "c_contact_info__draft",
@@ -271,15 +324,7 @@
       "primaryKey": [
         "id"
       ],
-      "indexes": [
-        {
-          "name": "ix_c_contact_info__draft__created_at",
-          "columns": [
-            "created_at"
-          ],
-          "unique": false
-        }
-      ]
+      "indexes": []
     },
     {
       "name": "c_contact_info_locales",
@@ -405,16 +450,35 @@
       ],
       "indexes": [
         {
-          "name": "ix_c_projects__created_at",
+          "name": "ix_c_projects__created_at_id",
           "columns": [
-            "created_at"
+            "created_at",
+            "id"
           ],
           "unique": false
         },
         {
-          "name": "ix_c_projects__published_at",
+          "name": "ix_c_projects__featured_created_at_id",
           "columns": [
-            "published_at"
+            "featured",
+            "created_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_projects__published_at_id",
+          "columns": [
+            "published_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_projects__updated_at_id",
+          "columns": [
+            "updated_at",
+            "id"
           ],
           "unique": false
         }
@@ -480,9 +544,34 @@
       ],
       "indexes": [
         {
-          "name": "ix_c_projects__draft__created_at",
+          "name": "ix_c_projects__draft__created_at_id",
           "columns": [
-            "created_at"
+            "created_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_projects__draft__published_at_id",
+          "columns": [
+            "published_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_projects__draft__review_requested_at_id",
+          "columns": [
+            "review_requested_at",
+            "id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_projects__draft__updated_at_id",
+          "columns": [
+            "updated_at",
+            "id"
           ],
           "unique": false
         }
@@ -552,6 +641,14 @@
         {
           "name": "seo",
           "type": "TEXT"
+        },
+        {
+          "name": "main__created_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "main__published_at",
+          "type": "TEXT"
         }
       ],
       "primaryKey": [
@@ -559,6 +656,24 @@
         "locale"
       ],
       "indexes": [
+        {
+          "name": "ix_c_projects_locales__locale_main__created_at_entry_id",
+          "columns": [
+            "locale",
+            "main__created_at",
+            "entry_id"
+          ],
+          "unique": false
+        },
+        {
+          "name": "ix_c_projects_locales__locale_main__published_at_entry_id",
+          "columns": [
+            "locale",
+            "main__published_at",
+            "entry_id"
+          ],
+          "unique": false
+        },
         {
           "name": "ux_c_projects_locales__locale_slug",
           "columns": [
@@ -673,15 +788,7 @@
       "primaryKey": [
         "id"
       ],
-      "indexes": [
-        {
-          "name": "ix_c_site__created_at",
-          "columns": [
-            "created_at"
-          ],
-          "unique": false
-        }
-      ]
+      "indexes": []
     },
     {
       "name": "c_site__draft",
@@ -745,15 +852,7 @@
       "primaryKey": [
         "id"
       ],
-      "indexes": [
-        {
-          "name": "ix_c_site__draft__created_at",
-          "columns": [
-            "created_at"
-          ],
-          "unique": false
-        }
-      ]
+      "indexes": []
     },
     {
       "name": "c_site_locales",
@@ -885,15 +984,7 @@
       "primaryKey": [
         "id"
       ],
-      "indexes": [
-        {
-          "name": "ix_c_theme__created_at",
-          "columns": [
-            "created_at"
-          ],
-          "unique": false
-        }
-      ]
+      "indexes": []
     },
     {
       "name": "c_theme__draft",
@@ -953,15 +1044,7 @@
       "primaryKey": [
         "id"
       ],
-      "indexes": [
-        {
-          "name": "ix_c_theme__draft__created_at",
-          "columns": [
-            "created_at"
-          ],
-          "unique": false
-        }
-      ]
+      "indexes": []
     },
     {
       "name": "c_theme_locales",
@@ -1216,6 +1299,54 @@
           "unique": false
         }
       ]
+    },
+    {
+      "name": "np_counter_recounts",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "collection",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "cursor",
+          "type": "TEXT",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "collection"
+      ],
+      "indexes": []
+    },
+    {
+      "name": "np_counters",
+      "db": "main",
+      "kind": "table",
+      "columns": [
+        {
+          "name": "collection",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "key",
+          "type": "TEXT",
+          "notNull": true
+        },
+        {
+          "name": "n",
+          "type": "INTEGER",
+          "notNull": true
+        }
+      ],
+      "primaryKey": [
+        "collection",
+        "key"
+      ],
+      "indexes": []
     },
     {
       "name": "np_deliveries",

@@ -18,10 +18,11 @@ import { confirmPick, JOBS, type JobName, pickJob, readTickState, recorderFor } 
  * (`pickJob`): a due purge flush that is not stalled; queued hook deliveries, unless a timer job
  * is overdue (that job, the one that ran longest ago first); a job that left work (the one that
  * ran longest ago first); else the first job on its timer (expired auth rows hourly, expired
- * uploads every 15 minutes, the audit log once a day from 03:00 UTC); a stalled flush last. A tick costs one read batch (plus, for a purge flush, the read of
- * the zone's purge backoff in `DB`: `confirmPick`), the job and one `np_jobs` write (usually
- * inside the job's last batch), and never uses `ctx.waitUntil`: the handler's promise resolves
- * after the job.
+ * uploads every 15 minutes, the audit log once a day from 03:00 UTC); last, in turns, a stalled
+ * flush and the weekly counter recount, which goes on for as many ticks as it needs. A tick costs
+ * one read batch (plus, for a purge flush, the read of the zone's purge backoff in `DB`:
+ * `confirmPick`), the job and one `np_jobs` write (usually inside the job's last batch), and
+ * never uses `ctx.waitUntil`: the handler's promise resolves after the job.
  *
  * A failing job is logged and still recorded as run, so it waits for its next turn instead of
  * blocking the jobs behind it. With `auxDatabase` and no `DB_AUX` binding no job runs and the

@@ -7,7 +7,6 @@ import { RoleStore } from '../src/auth/roles'
 import { SESSION_COOKIE, SessionStore } from '../src/auth/sessions'
 import { UserStore } from '../src/auth/users'
 import { defineCollection, defineConfig, defineSingleton } from '../src/content/define'
-import { ftsRowIds } from '../src/content/fts'
 import { ContentRepo } from '../src/content/repo'
 import { resolveConfig } from '../src/content/resolve'
 import { type ContentEvent, type EntryDocument, RepoError } from '../src/content/types'
@@ -247,13 +246,7 @@ describe('racing actions', () => {
     expect(await repo.getDocument('projects', id)).toBeNull()
     expect(await count('SELECT COUNT(*) AS n FROM c_projects WHERE id = ?', id)).toBe(0)
     expect(await count('SELECT COUNT(*) AS n FROM c_projects__draft WHERE id = ?', id)).toBe(0)
-    const rowIds = JSON.stringify(ftsRowIds(id, config.locales.available))
-    expect(
-      await count(
-        'SELECT COUNT(*) AS n FROM c_projects_fts WHERE rowid IN (SELECT value FROM json_each(?))',
-        rowIds,
-      ),
-    ).toBe(0)
+    expect(await count('SELECT COUNT(*) AS n FROM c_projects_fts WHERE entry_id = ?', id)).toBe(0)
   })
 
   it('fails a delete that a publish overtook', async () => {

@@ -286,7 +286,7 @@ describe("the zone's purge token bucket", () => {
     await db
       .prepare(
         'INSERT OR REPLACE INTO np_jobs (name, last_run_at, more) VALUES ' +
-          "('auth.cleanup', ?1, 0), ('uploads.sweep', ?1, 0), ('audit.prune', ?1, 0)",
+          "('auth.cleanup', ?1, 0), ('uploads.sweep', ?1, 0), ('audit.prune', ?1, 0), ('counters.recount', ?1, 0)",
       )
       .bind(at)
       .run()

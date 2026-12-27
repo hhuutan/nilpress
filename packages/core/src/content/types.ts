@@ -118,6 +118,26 @@ export type ListQuery = {
    * page exists without counting every match.
    */
   peek?: boolean
+  /**
+   * A cursor (`ListPage.next` of a page of the same query): the entries after the cursor's in
+   * the query's sort. The page is read from the cursor on (through the index of the sort, where
+   * it has one), where an offset reads every entry it skips. Not with `ids` or an `offset` other
+   * than 0, and only with the sort it was made in. A cursor without its key (too long with it)
+   * needs its entry still in the list.
+   */
+  after?: string
+  /**
+   * How a search (`q`) may be cut in a language that falls back to the default one, so that what
+   * it reads is bounded: it looks at the newest matches of the default language only (as many as
+   * the page needs and 100 more), since most of them may be of entries that have the requested one.
+   * - `cursor`: the page then ends where it stopped looking, perhaps with fewer entries than
+   *   `limit` or none, with `hasNext` true and `next` to go on from there: following `next` finds
+   *   every match, in order.
+   * - `page`: the page keeps every match it found, and `hasNext` is true. It may have gaps: an entry
+   *   of the requested language can be older than a match of the default one that was not looked at.
+   * Unset, a search is never cut. No other search is, whatever this says.
+   */
+  search?: 'cursor' | 'page'
 }
 
 /** The numbers behind the admin quick view of a collection (draft overlaid on live). */

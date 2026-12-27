@@ -8,21 +8,24 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { createApp } from '../src/app'
 import { RoleStore } from '../src/auth/roles'
 import { SESSION_COOKIE, SessionStore } from '../src/auth/sessions'
+import { TokenStore } from '../src/auth/tokens'
 import { UserStore } from '../src/auth/users'
 import { defineCollection, defineConfig } from '../src/content/define'
 import { ContentRepo } from '../src/content/repo'
 import { resolveConfig } from '../src/content/resolve'
 import type { EntryView, ListQuery } from '../src/content/types'
-import { images, relation, text } from '../src/fields/builders'
+import { boolean, images, relation, text } from '../src/fields/builders'
 import { defineForm } from '../src/forms/define'
 import { usageStatements } from '../src/media/usage'
 import { extendTheme } from '../src/site/extend-theme'
 import { COLLAPSE_ABOVE, PurgeService } from '../src/site/purge'
+import { FREE_LIST_MAX_PAGE } from '../src/site/theme'
 import { ENDPOINT_CLASSES, type EndpointClassId } from '../src/system/contract'
 import type { JobName } from '../src/system/jobs'
-import { readTickState } from '../src/system/jobs'
+import { RECOUNT_BATCH, readTickState } from '../src/system/jobs'
 import { createScheduledHandler } from '../src/system/scheduled'
 import { newId } from '../src/util/id'
+import { boundedRequests, openRequests, type RowsRequest, rowsReport } from './helpers/bounded'
 import { countedEnv } from './helpers/count-env'
 import { resetContent } from './helpers/db'
 import { testConfig } from './helpers/fixture'
@@ -80,6 +83,7 @@ const collections = (testConfig.collections ?? []).map((c) =>
         ...c,
         fields: {
           ...c.fields,
+          featured: boolean({ filterable: true }),
           related: relation('projects', { many: true }),
           gallery: images({ max: 12 }),
         },
@@ -97,6 +101,13 @@ const input = defineConfig({
     }),
   ],
 })
+/** The same site with projects falling back to the default locale. */
+const fallbackInput = {
+  ...input,
+  collections: collections.map((c) =>
+    c.name === 'projects' ? { ...c, fallback: 'default' as const } : c,
+  ),
+}
 const config = resolveConfig(input)
 const db = env.DB
 
@@ -122,6 +133,7 @@ const PARAGRAPH =
   'stone, with new windows, doors and fittings throughout the rooms of the house'
 
 let session: string
+let token: string
 let projectIds: string[] = []
 
 /**
@@ -139,6 +151,9 @@ async function seed(): Promise<void> {
     roles: ['owner'],
   })
   session = (await new SessionStore(db, config.auth, now).create(owner.id)).token
+  token = (
+    await new TokenStore(db, now).create(owner.id, { name: 'CI', permissions: ['projects.read'] })
+  ).token
   const repo = new ContentRepo(db, config, {
     now,
     extraStatements: (w) => usageStatements(db, config, w.event, w.live, w.draft),
@@ -304,10 +319,14 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** A request through the app with the counted bindings; after-response work has finished. */
-async function send(path: string, auth?: boolean): Promise<Response> {
+/**
+ * A request through the app with the counted bindings, signed in with the owner's session (`true`)
+ * or an API token; after-response work has finished.
+ */
+async function send(path: string, auth?: boolean | 'token'): Promise<Response> {
   const headers: Record<string, string> = {}
   if (auth === true) headers.cookie = `${SESSION_COOKIE}=${session}`
+  if (auth === 'token') headers.authorization = `Bearer ${token}`
   const ctx = createExecutionContext()
   const res = await app.request(`${SITE}${path}`, { headers }, counted.env, ctx)
   await res.clone().arrayBuffer()
@@ -319,7 +338,7 @@ async function send(path: string, auth?: boolean): Promise<Response> {
 async function expectRows(
   cls: EndpointClassId,
   path: string,
-  opts: { auth?: boolean; status?: number; rowsBelow?: number } = {},
+  opts: { auth?: boolean | 'token'; status?: number; rowsBelow?: number } = {},
 ): Promise<Response> {
   const { res, counts } = await counted.expectWithin(cls, () => send(path, opts.auth))
   expect(res.status, path).toBe(opts.status ?? 200)
@@ -327,11 +346,41 @@ async function expectRows(
   return res
 }
 
-/**
- * A first page of a list reads its page and its total, not every entry's summary: well under
- * the class cap, which leaves room for a deep `offset`.
- */
-const FIRST_PAGE_ROWS = 6_000
+/** A first page of 20 entries reads its page and at most its total, not every entry's summary. */
+const FIRST_PAGE_ROWS = 3_000
+
+/** The requests of `helpers/bounded.ts` for the seeded site. */
+async function requests(of: typeof boundedRequests): Promise<RowsRequest[]> {
+  const next = async (sort: string) => {
+    const path = `/api/v1/collections/projects?limit=1&offset=${ENTRIES / 2}&sort=${sort}`
+    return ((await (await send(path)).json()) as { next: string }).next
+  }
+  return of({
+    ids: projectIds.slice(0, 100),
+    live: projectIds[500] as string,
+    drafted: projectIds[7] as string,
+    cursors: {
+      '-created_at': await next('-created_at'),
+      '-published_at': await next('-published_at'),
+    },
+  })
+}
+
+/** Every bounded request of `cls` stays within its caps; prints the rows of each. */
+async function expectBounded(cls: EndpointClassId): Promise<void> {
+  const measured: (RowsRequest & { rows: number })[] = []
+  for (const request of (await requests(boundedRequests)).filter((q) => q.cls === cls)) {
+    app = createApp(request.fallback === true ? fallbackInput : input, {
+      now,
+      purgeClient: counted.purgeClient,
+      cache: await caches.open(`rows-budget-bounded-${request.fallback === true}`),
+    })
+    const { res, counts } = await counted.expectWithin(cls, () => send(request.path, request.auth))
+    expect(res.status, request.path).toBe(200)
+    measured.push({ ...request, rows: counts.rowsRead })
+  }
+  console.log(`rows read by the bounded requests\n${rowsReport(measured)}`)
+}
 
 describe(`rows read at ${ENTRIES} entries in two locales`, () => {
   it('the seed is in place', async () => {
@@ -345,7 +394,8 @@ describe(`rows read at ${ENTRIES} entries in two locales`, () => {
     await expectRows('page.static', '/')
   })
 
-  for (const page of [1, 2, 21]) {
+  // The deepest page the site shows on Free: a page past it answers 404 without its list.
+  for (const page of [1, 2, FREE_LIST_MAX_PAGE]) {
     it(`page.list: page ${page}`, async () => {
       await expectRows('page.list', `/projects?page=${page}`)
     })
@@ -519,13 +569,12 @@ describe(`rows read at ${ENTRIES} entries in two locales`, () => {
     await expectRows('crawl.feed', '/feed.xml')
   })
 
-  it('api.read: lists and an item, anonymous', async () => {
-    await expectRows('api.read', '/api/v1/collections/projects?locale=vi', {
-      rowsBelow: FIRST_PAGE_ROWS,
-    })
-    await expectRows('api.read', '/api/v1/collections/projects?locale=vi&offset=980')
-    await expectRows('api.read', '/api/v1/collections/projects?where[featured]=true')
-    await expectRows('api.read', `/api/v1/collections/projects/${projectIds[500]}`)
+  /**
+   * An anonymous list is bounded by the rules of the API (`checkAnonymousList`): the widest page
+   * at the deepest offset, with a filter that most entries pass, reads the most.
+   */
+  it('api.read: bounded requests stay within the class cap', async () => {
+    await expectBounded('api.read')
   })
 
   it('admin.read: the first page of a list reads its page, not the whole collection', async () => {
@@ -537,24 +586,35 @@ describe(`rows read at ${ENTRIES} entries in two locales`, () => {
     }
   })
 
-  it('admin.read: draft lists, summaries, counts and reviews', async () => {
+  it('admin.read: bounded requests stay within the class cap', async () => {
+    await expectBounded('admin.read')
     for (const path of [
-      '/api/v1/collections/projects?limit=20&version=draft',
-      '/api/v1/collections/projects?limit=20&version=draft&offset=980',
-      '/api/v1/collections/projects?locale=*',
-      '/api/v1/collections/projects?locale=*&offset=980',
-      '/api/v1/collections/projects?locale=*&status=unpublished',
-      '/api/v1/collections/projects?locale=*&status=published&hasLocale=vi',
-      '/api/v1/collections/projects?locale=*&review=requested',
-      '/api/v1/collections/projects?locale=*&q=oak',
-      '/api/v1/collections/projects/counts',
-      '/api/v1/reviews',
-      `/api/v1/collections/projects/${projectIds[7]}`,
-      '/api/v1/forms/contact/submissions?status=open',
-      '/api/v1/forms/contact/counts',
+      '/api/v1/forms/contact/submissions?status=open&limit=100',
+      '/api/v1/forms/contact/submissions?limit=100',
     ]) {
       await expectRows('admin.read', path, { auth: true })
     }
+  })
+
+  /**
+   * Requests that read in proportion to the collection or to what matches: a search (anonymous
+   * too), what the rules leave open to signed-in requests, and the counts of a form, which read
+   * every submission. No cap holds them; their rows are printed, to compare with the ones the
+   * documentation gives.
+   */
+  it('requests that read in proportion to the site or to the matches are measured, not capped', async () => {
+    const measured: (RowsRequest & { rows: number })[] = []
+    const open: RowsRequest[] = [
+      ...(await requests(openRequests)),
+      { cls: 'admin.read', path: '/api/v1/forms/contact/counts', auth: true },
+    ]
+    for (const request of open) {
+      counted.reset()
+      const res = await send(request.path, request.auth)
+      expect(res.status, request.path).toBe(200)
+      measured.push({ ...request, rows: counted.rowsRead() })
+    }
+    console.log(`rows read by the requests no cap holds\n${rowsReport(measured)}`)
   })
 
   it('admin.dashboard', async () => {
@@ -667,6 +727,7 @@ describe(`rows read at ${ENTRIES} entries in two locales`, () => {
       'auth.cleanup',
       'audit.prune',
       'uploads.sweep',
+      'counters.recount',
     ]
 
     /**
@@ -724,5 +785,67 @@ describe(`rows read at ${ENTRIES} entries in two locales`, () => {
         await tick(job)
       })
     }
+
+    /**
+     * The dearest entries to count: each one live and with a draft, in both locales. This changes
+     * the seed, so it is the last test of the file.
+     */
+    it('counters.recount at a full batch reads at most half the row cap', async () => {
+      const MAIN = 'id, created_at, updated_at'
+      const LOCALE = 'entry_id, locale, updated_at'
+      const copy = (to: string, from: string, columns: string) =>
+        db.prepare(`INSERT OR IGNORE INTO ${to} (${columns}) SELECT ${columns} FROM ${from}`)
+      await db.batch([
+        copy('c_projects', 'c_projects__draft', MAIN),
+        copy('c_projects__draft', 'c_projects', MAIN),
+        copy('c_projects_locales', 'c_projects_locales__draft', LOCALE),
+        copy('c_projects_locales__draft', 'c_projects_locales', LOCALE),
+        db.prepare("UPDATE c_projects__draft SET review_requested_at = 'x'"),
+      ])
+      const ids = [...projectIds].sort()
+      const max = (ENDPOINT_CLASSES.find((c) => c.id === 'cron.tick')?.rowsReadMax ?? 0) / 2
+      const run = async (cursor: string | undefined) => {
+        await db.batch([
+          db.prepare('DELETE FROM np_jobs'),
+          db.prepare('DELETE FROM np_purge_queue'),
+          db.prepare('DELETE FROM np_deliveries'),
+          ...JOB_NAMES.slice(2).map((n) =>
+            db
+              .prepare('INSERT INTO np_jobs (name, last_run_at, more) VALUES (?, ?, ?)')
+              .bind(n, AT, n === 'counters.recount' ? 1 : 0),
+          ),
+          db
+            .prepare("INSERT OR REPLACE INTO np_counter_recounts VALUES ('projects', ?)")
+            .bind(cursor),
+        ])
+        const handler = createScheduledHandler(input, { now: () => AT })
+        vi.spyOn(console, 'log').mockImplementation(() => {})
+        const counts = await counted.expectTickWithin(async () => {
+          const ctx = createExecutionContext()
+          await handler(
+            createScheduledController({ scheduledTime: Date.parse(AT) }),
+            counted.env,
+            ctx,
+          )
+          await waitOnExecutionContext(ctx)
+        })
+        const row = await db.prepare('SELECT cursor FROM np_counter_recounts').first()
+        return { ...counts, cursor: row?.cursor ?? null }
+      }
+      const middle = await run(ids[499])
+      expect(middle.cursor).toBe(ids[499 + RECOUNT_BATCH])
+      // Measured: 2,927 rows, and 2,950 with the last batch.
+      expect(middle.rowsRead).toBeLessThan(max)
+      // The last full batch, which also puts the numbers in the place of the counters.
+      await run(ids.at(-1 - 2 * RECOUNT_BATCH))
+      const last = await run(ids.at(-1 - RECOUNT_BATCH))
+      expect(last.cursor).toBeNull()
+      expect(last.rowsRead).toBeLessThan(max)
+      const n = await db
+        .prepare("SELECT n FROM np_counters WHERE collection = 'projects' AND key = 'total'")
+        .first<{ n: number }>()
+      // Every entry the three ticks counted.
+      expect(n?.n).toBe(3 * RECOUNT_BATCH)
+    })
   })
 })

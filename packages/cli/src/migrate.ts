@@ -296,7 +296,10 @@ export function planGeneration(
 
   const cleanup: string[] = []
   const notes: string[] = []
-  const at = { host: ctx.host, now: ctx.now }
+  // The cleanup runs before the diff's CREATE TABLEs: no counter rows to move until a previous
+  // migration created their table.
+  const counters = prev?.tables.some((t) => t.name === 'np_counters') === true
+  const at = { host: ctx.host, now: ctx.now, counters }
   if (prev !== null && prev.version === 1) {
     // No collection and form maps: removed tables cannot be told apart from renamed ones.
     const dropped = new Set(

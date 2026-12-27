@@ -23,6 +23,208 @@ The consequences: cached page views cost a request but no database work, so read
 request quota rather than with D1; and moving images to the media domain and leaving everything
 else static removes most requests that are not page views.
 
+## Admin totals
+
+The admin keeps a few counters for each collection, moved in the same batch as every content
+write. These read the counters, so their cost does not grow with the collection:
+
+- the total of the admin list (`locale=*`), alone or with one of `status`, `review`, `hasLocale`
+  or `missingLocale`;
+- the numbers of the quick view (`/collections/<collection>/counts`);
+- the number of review requests on the dashboard.
+
+A total for two or more of those filters together, a `where` filter, a search (`q`) or `ids` is
+counted from the matches, and reads the entries it has to look through. That is about the total
+only: the list reads its page on top of it.
+
+The page of `status=unpublished` alone, in the admin's sorts (last edit, creation), reads its own
+entries, however many are published or unpublished (measured on local D1).
+
+Under any other filter a page reads entries in its order until it is full, so a filter that few
+entries pass (`hasLocale` for a new language, say) can read the whole collection. A list of `ids`
+reads the entries it names, with or without other filters.
+
+The rows caps of the API and the admin (`rowsReadMax` of `api.read`, `admin.read` and
+`admin.dashboard`) hold at 1,000 and at 10,000 entries for the requests that do not grow with the
+site. The ones that do, and what they read, are in
+[free-plan.md](free-plan.md#d1-daily-quotas).
+
+### The weekly recount
+
+A write that does not go through the site leaves the counters wrong, so the cron counts every
+collection again once a week. One tick counts 90 entries of one collection, on Free and Paid, and
+runs only when no other job is due, so deliveries, purges and upload sweeps are not held up.
+Entries can be written while it runs; the old numbers show until a collection is finished.
+
+| Entries | Ticks | Time, at a tick a minute | Rows read | Rows written |
+|---|---|---|---|---|
+| 1,000 | 12 | 12 minutes | about 18,000 | about 130 |
+| 10,000 | 112 | 1 hour 52 minutes | about 180,000 | about 760 |
+
+The rows are for entries in two languages, measured on local D1 at 10,000 entries (the first row is
+estimated from it). With a draft on every entry, 10,000 entries read about 330,000. Ticks other
+jobs take come on top (about 120 a day on a quiet site), and a site whose hook deliveries never
+run out does not get to it.
+
+Run `npx nilpress counters recount` yourself, without waiting for the week to pass, after
+
+- changing entries in the database by hand (`wrangler d1 execute`), or with a script;
+- restoring a database another way than with `nilpress restore`, which runs it for you;
+- deploying a version some time after its migration was applied, when entries were written in between.
+
+It sends one request per `maintenanceBatch` entries, one right after the other: 2,000 requests for
+10,000 entries on Free. Each writes a row for its place and one for each number it adds to, so by
+hand a recount writes far more than the cron's: about 10,000 rows for 10,000 published entries in
+two languages (8,300 in one), and up to 14,000 (estimated) when drafts and review requests are
+spread among them. It reads about 280,000. The cron's writes 760, so on a large site leave it to the cron unless
+the numbers must be right at once.
+
+**After the upgrade that adds the counters, the cron starts a recount by itself**, in the first
+minutes after the deploy that no other job needs: the job has never run, so it is due.
+
+## Upgrading to row-scaling indexes
+
+The version that adds the counters also adds the indexes the lists read through, and copies each
+entry's dates into its live language rows. An existing site gets them, with its data, from one
+migration.
+
+1. Update the packages and run `npx nilpress migrate generate`. Commit the new file in
+   `migrations/` with the snapshot.
+2. Read its warnings: how many indexes it creates on tables that hold rows, and which tables it
+   fills. Rehearse it with `npx nilpress migrate apply --local`.
+3. On a day with room in the D1 write quota, tell everyone to stop editing and run
+   `npx nilpress deploy`. It builds, applies the migration, then deploys the new Worker.
+   (`npx nilpress migrate apply --remote` applies the migration alone: then deploy right after.)
+   The migration goes first: the new Worker cannot list or save entries without it.
+4. If anyone may have edited in between, fill in the missing copied dates (below), count the
+   entries again with `npx nilpress counters recount`, then run `npx nilpress cache purge`. None of
+   them does harm otherwise. The two `nilpress` commands need `NILPRESS_TOKEN` (see
+   [cli.md](cli.md#maintenance)). On a large site skip the recount by hand: the cron starts one by
+   itself soon after the deploy, for a tenth of the writes or less.
+5. Run `npx nilpress reindex` once, in any case, and on another day if the write quota is short: see
+   the sum below and [The search index](#the-search-index).
+
+**Rows written.** About one per entry for each new index on its table, and one per live language
+row for the copies, whose two indexes write one more each. That is about 3 rows per entry, one
+more for each `filterable` field, 3 per live language row and 4 per draft. Measured on local D1,
+for a collection with drafts, 40 drafts and one `filterable` field:
+
+| Entries | Rows written | Of a day's 100,000 on Workers Free |
+|---|---|---|
+| 1,000 in one language, 50 of them in a second one too | 7,383 | 7% |
+| 10,000 in one language | 70,231 | 70% |
+| 10,000 in two languages | 100,233 | more than a day |
+
+**The whole upgrade.** The recount and the reindex write too. In rows written, for the same three
+sites:
+
+| | 1,000 entries | 10,000 in one language | 10,000 in two languages |
+|---|---|---|---|
+| The migration | 7,383 | 70,231 | 100,233 |
+| The cron's recount, which starts by itself | about 130 | about 620 | about 760 |
+| The reindex | about 2,200 | about 21,500 | about 40,000 |
+| Together | about 9,700 (10% of a day) | about 92,000 (92%) | about 141,000 (141%) |
+| A recount by hand, if you run one | about 900 more | about 8,300 more | about 10,000 more |
+
+(Measured on local D1, but for the cron's recount of the first two sites and the reindex of 10,000
+entries in one language, which are estimated from the others.) So at 1,000 entries do it all on one
+day. From a few thousand on, **put the reindex on another day**: searches give the same results until
+then, at their old cost, while the migration cannot wait once the new version is deployed. Do not
+add a recount by hand on the day of the migration. Rows read are no obstacle: at 10,000 entries in
+two languages, a recount by hand and the reindex read about 825,000 of the day's 5 million.
+
+The quota is for the whole account and a UTC day, and every other write of the day counts too:
+saves, forms, sign-ins and the cron, on every site of the account. Past it, every D1 query of the
+account fails until 00:00 UTC (see [free-plan.md](free-plan.md#d1-daily-quotas)). So add up your
+collections with the formula, and look at the rows written on an ordinary day in the Cloudflare
+dashboard. If the migration fits in a day beside them, run it on a quiet one, soon after 00:00 UTC. If the
+migration alone comes near 100,000, no day is quiet enough: move the account to Workers Paid
+before the upgrade.
+
+The migration contains `UPDATE` statements, so a backup is taken first (unless `--skip-backup`),
+which reads every row of the database.
+
+**If the migration fails**, `nilpress deploy` stops and does not deploy the new Worker: the old one
+keeps running. Keep the Time Travel bookmark the command printed before it started. Fix the cause
+(past the quota, wait for 00:00 UTC), then run `npx nilpress deploy` again: it applies the
+migration if the database does not list it as applied, then deploys. The file cannot run twice: if
+the second run fails with `duplicate column name`, a part of it is in the database already.
+Restore the database with the bookmark of the **first** run (this also undoes every other write
+since then), then deploy again.
+
+**Editing between the migration and the deploy.** The old Worker still runs then. The public site
+works, but for editors:
+
+- Taking a published entry offline fails with a server error when the language has no draft, and
+  changes nothing. It works again once the new Worker is deployed.
+- Other writes succeed without moving the counters, so the admin's totals are wrong until a
+  recount: `npx nilpress counters recount`, or the weekly one.
+- A language that goes live gets no copied dates, so lists in that language place the entry last:
+  one published for the first time, one taken offline and published again, or one saved for the
+  first time in a collection without drafts. The new Worker's next publish of the entry with a
+  change fills them in (without drafts, its next save). To fill them all at once, run each `UPDATE`
+  line of the migration again, with a condition that keeps it to the rows without copies, then
+  `npx nilpress cache purge`. For a collection `projects`:
+
+  ```sh
+  npx wrangler d1 execute <DB database name> --remote --command "UPDATE c_projects_locales SET main__created_at = (SELECT created_at FROM c_projects WHERE id = c_projects_locales.entry_id), main__published_at = (SELECT published_at FROM c_projects WHERE id = c_projects_locales.entry_id) WHERE main__published_at IS NULL"
+  ```
+
+## The search index
+
+A search reads its page from the search index in the order of the entries' creation dates, newest
+first, and stops there: about 160 rows for a search page at 1,000 and at 10,000 entries, whatever
+the word (measured on local D1). The date is part of each index row's number, so **an existing site
+must run `npx nilpress reindex` once after the upgrade**. There is no migration for it.
+
+**Until the reindex has finished**, searches give the same results and cost what they did: every
+match is read, about 50,000 rows for a word in all of 10,000 entries. Saves and publishes go on, and
+write their rows in the new form. The cheap read starts by itself, collection by collection, once a
+collection has no old row left; the command then says `The search index is complete.`
+
+**What a reindex costs** on Workers Free, measured on local D1 for entries in two languages:
+
+| Entries | Requests | Rows read | Rows written | Of a day's 100,000 written |
+|---|---|---|---|---|
+| 1,000 | 213 | about 55,000 | about 4,100 | 4% |
+| 10,000 | 2,103 | about 545,000 | about 40,000 | 40% |
+
+That is about 4 rows written and 55 read an entry, one request for every 5 entries (more requests
+when the texts are long) and one for every 200 index rows at the end. So a day's write quota holds
+about 25,000 such entries, if nothing else writes; plan for half of that, and count 2 more rows
+written an entry for each further language. If the quota
+runs out, the command stops and prints the command that goes on from there
+(`nilpress reindex --cursor …`): run it after 00:00 UTC. Without that cursor, run the command from
+the beginning, which is safe but writes the finished entries again.
+
+**Entries deleted with SQL, and rollbacks.** An entry deleted with `wrangler d1 execute` leaves its
+index rows behind. So does one that is deleted while an older version is deployed after a rollback:
+that version does not know the new row numbers. Such a row shows no entry, but takes a place, so a
+page may show fewer entries than it has room for; the pages after it still lead to every match. A
+reindex removes these rows, and replaces those an older version left out of date: run
+`npx nilpress reindex` after deleting entries with SQL, and again when you go forward after a
+rollback.
+
+**Imports.** Entries may share a creation date to the millisecond, by the thousand: none is lost.
+Rows of one instant are kept apart by the first characters of the id, and those that find no free
+place go to a part of the index that has no order, where a search reads every match, about two rows
+each. With random ids, as Nilpress makes them, about 40 of 10,000 entries of one instant end there
+for each language. With ids that start alike (`import-0001`), all but three do, and so do entries
+whose `created_at` is not of the form `2026-01-31T08:00:00.000Z` or not between 1990 and 2059:
+results are right, but a search costs in proportion to them. A `created_at` changed by hand moves no
+index row: empty the collection's search table, then reindex (the commands are in
+[deployment.md](deployment.md), under "Rebuild the search index").
+
+**Languages.** A language's place depends on its code alone, so adding, removing or reordering
+languages needs no reindex. Rows of one instant that find their first place taken go to parts of the
+index that hold only 31 places for languages, and some languages share one: English and Swedish,
+Portuguese and Chinese, Spanish and Polish, and others. Results are right all the same. But on a site
+with both languages of such a pair and thousands of entries on one instant, a search in one also reads
+the other's rows: 10,473 rows measured for a first page, and 16,073 for 100 entries at offset 500,
+where the reference site, without such a pair, reads 10,652. A collection whose fields are not localized is the exception for cost:
+while it holds rows in a language that is no longer configured, its searches read every match, so
+that those entries are still found.
+
 ## Limits
 
 **Verify current numbers.** Cloudflare changes its limits and prices. The figures below are the
@@ -156,7 +358,7 @@ days, see the next section.
 - Requests regularly above about 70% of the daily quota, after the bot settings above.
 - The admin or a form submission fails with errors that mention CPU or query limits, or
   `nilpress bench --suite free` reports a violation you cannot fix in your theme.
-- `nilpress reindex` or `paths reconcile` fails or needs many runs.
+- `nilpress reindex`, `paths reconcile` or `counters recount` fails or needs many runs.
 - The content database nears its size limit.
 - Sitemaps list so many URLs that they are split into many files.
 

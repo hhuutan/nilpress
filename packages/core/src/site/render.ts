@@ -1,5 +1,6 @@
 import { raw } from 'hono/html'
 import { jsx } from 'hono/jsx'
+import { fallsBackToDefault } from '../content/repo-read'
 import type { ResolvedConfig } from '../content/resolve'
 import type { EntryView } from '../content/types'
 import type { DataLoader } from './loader'
@@ -9,6 +10,8 @@ import { SITE_SINGLETON, settingsView } from './settings'
 import {
   listPageQuery,
   listRouteOf,
+  maxPageIn,
+  pastMaxPage,
   type RenderContext,
   type Theme,
   type ThemeData,
@@ -62,8 +65,9 @@ export type SearchResult = EntryView & { url: string; collection: string }
 /**
  * The search page's data: `q` (the normalized query, `''` when empty) and `results`, the first
  * `limits.searchResults` matching entries of every collection that has searchable fields and an
- * item route, in collection order (up to that many from each), as related views. A query under
- * 2 characters reads nothing.
+ * item route, in collection order (up to that many from each), as related views. `more` tells
+ * that there are, or may be, matches the page does not show. A query under 2 characters reads
+ * nothing.
  */
 async function searchData(
   loader: DataLoader,
@@ -71,7 +75,7 @@ async function searchData(
   searched: readonly SearchedRoute[],
 ): Promise<ThemeData> {
   const q = ctx.query.q ?? ''
-  if (q.length < MIN_QUERY_LENGTH) return { q, results: [] }
+  if (q.length < MIN_QUERY_LENGTH) return { q, results: [], more: false }
   const lists = await Promise.all(
     searched.map(({ collection }) =>
       loader.summaries(collection, { q, limit: loader.config.limits.searchResults, count: false }),
@@ -85,7 +89,9 @@ async function searchData(
       results.push({ ...view, url: ctx.url(routeKey, { slug }), collection })
     }
   })
-  return { q, results: results.slice(0, loader.config.limits.searchResults) }
+  const max = loader.config.limits.searchResults
+  const more = results.length > max || lists.some((list) => list.hasNext)
+  return { q, results: results.slice(0, max), more }
 }
 
 /** The data a collection route starts with, or `null` when the page does not exist. */
@@ -104,15 +110,24 @@ async function collectionData(
     ctx.entry = entry
     return entry === null ? null : { entry }
   }
-  const list = listRouteOf(def, loader.config.limits.listPageSize)
+  const { config } = loader
+  const col = config.collections.get(collection)
+  const fallback = col !== undefined && fallsBackToDefault(col)
+  const list = listRouteOf(def, config.limits.listPageSize, config.platform, fallback)
+  const maxPage = maxPageIn(list, ctx.locale, config.locales.default)
+  // Past the highest numbered page of the list in this locale: a 404, without reading it.
+  if (pastMaxPage(maxPage, ctx.page)) return null
   const { items, total, hasNext } = await loader.summaries(
     collection,
     listPageQuery(list, ctx.locale, ctx.page),
   )
   // Past the last page; page 1 of an empty list still renders.
   if (ctx.page > 1 && items.length === 0) return null
-  const pageCount = total === null ? null : Math.max(1, Math.ceil(total / list.perPage))
-  return { items, page: ctx.page, hasNext, total, pageCount }
+  const counted = total === null ? null : Math.max(1, Math.ceil(total / list.perPage))
+  // The highest numbered page has no next one, and pagination stops there.
+  const last = maxPage !== null && ctx.page === maxPage
+  const pageCount = counted === null || maxPage === null ? counted : Math.min(counted, maxPage)
+  return { items, page: ctx.page, hasNext: last ? false : hasNext, total, pageCount }
 }
 
 /**
@@ -149,9 +164,12 @@ async function alternates(
  * entries (list routes) or the search results, then the route's own `load`, then the view
  * inside the layout. Item routes get `data.entry`; list routes get `data.items` (related
  * views), `page` and `hasNext`, with `total` and `pageCount` (`null` unless the route sets
- * `count: true`); search routes get `data.q` and `data.results` (`SearchResult[]`, related
- * views). A missing entry, or a list page past the last one (no entries on a page after the
- * first), renders `notFound` with status 404.
+ * `count: true`); search routes get `data.q`, `data.results` (`SearchResult[]`, related views)
+ * and `data.more`. On Workers Free a list stops at its highest numbered page (`maxPageIn`:
+ * `FREE_LIST_MAX_PAGE`, or `FREE_FALLBACK_LIST_MAX_PAGE` in a locale that falls back to the
+ * default one): that page has no next one and `pageCount` goes no higher. A missing entry, a
+ * list page past the last one (no entries on a page after the first) or past that cap renders
+ * `notFound` with status 404.
  */
 export async function renderRoute(input: RenderInput): Promise<RenderResult> {
   const { theme, match, loader, ctx } = input

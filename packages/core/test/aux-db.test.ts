@@ -160,6 +160,8 @@ describe('isAuxTable', () => {
       'np_sessions',
       'np_media_usage',
       'np_purge_failure',
+      'np_counters',
+      'np_counter_recounts',
       'c_projects',
     ]) {
       expect(isAuxTable(name)).toBe(false)
