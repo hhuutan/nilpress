@@ -82,6 +82,29 @@ are a string or a locale map). Rules checked at startup:
 
 Phone numbers are a `text` field made by `phone()` (see [Forms](#forms)).
 
+### Filterable fields
+
+Mark a field `filterable: true` when anonymous API clients (or a theme's `where`) filter a list on
+it, for example `featured: boolean({ filterable: true })`. The live table then gets an index on
+`(field, created_at, id)`, so the newest entries that match are read without scanning the others,
+and with the default newest-first order the rows read by a filtered list stay the same as the
+collection grows. (In a locale that few entries have, they grow with the entries that match the
+filter: see [api.md](api.md#anonymous-requests).)
+
+An anonymous API request can filter on filterable fields only. Signed-in requests and a theme's
+reads can filter on the other shared fields too, without the index: such a list reads the
+collection's entries to find those that match.
+
+- It is allowed only on shared, top-level fields of a collection, of kind `text`, `number`,
+  `boolean`, `select`, `slug`, `date`, `datetime` or a single `relation`. Anywhere else (a
+  localized field, `richText`, a many-relation, a field inside a `group`) the config fails with
+  `filterable is only supported on shared text, number, boolean, select, slug, date, datetime and single relation fields`.
+- It does not apply to a singleton.
+- It costs about one more row written per save, per filterable field.
+
+Adding the option to an existing collection creates an index: run `nilpress migrate generate`
+and apply the migration.
+
 ## Localization
 
 `localized: true` stores a value per locale; a field without it is shared by every locale
@@ -156,8 +179,13 @@ relations of their own, and a whole entry through `q.get`: see [themes.md](theme
 
 Mark `text`, `textarea` and `richText` fields `searchable: true` (not inside a group) and
 the collection gets a full-text index (SQLite FTS5) that is kept in step on every save. The
-public `search` theme route and the API's `q` parameter query it. After a restore, or if the
-index ever drifts, rebuild it with `nilpress reindex` (run it while nobody is editing).
+public `search` theme route and the API's `q` parameter query it. After a restore, after
+deleting entries with SQL, or if the index ever drifts, rebuild it with `nilpress reindex` (run it while nobody is editing).
+
+The index is kept in the order of the entries' creation dates, which is how a search page reads only
+its newest matches. If you import entries with SQL, write `created_at` as
+`2026-01-31T08:00:00.000Z`, give them random ids, and reindex after the import; see
+[scaling.md](scaling.md#the-search-index).
 
 ## Forms
 

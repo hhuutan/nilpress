@@ -94,14 +94,13 @@ const request = (
  *
  * Review note on `rowsReadMax` (`test/rows-budget.test.ts` measures every reading class at
  * 1,000 entries in two locales; the others come from `test/d1-budget.test.ts`): each cap is the
- * worst request measured plus about a third, rounded up (small caps keep some slack). The worst
- * requests are O(entries), never worse: a list's total (`COUNT(*)` over the visible entries,
- * about 2 rows an entry), a deep `offset` (about 3 rows a skipped entry, in each statement of
- * the read: api.read and admin.read at offset 980), a filter on an unindexed field
- * (page.static: the test theme's home lists featured projects), the sitemap index (a count of
- * the indexable paths, 1 row a path; a chunk reads 1 row a path it skips and 1 a URL per locale),
- * the admin dashboard and admin lists (a scan of the draft overlay per part) and the audit
- * prune (4 rows a pruned row, 1,000 a tick). page.hit and media.serve read no D1 row.
+ * worst request measured plus about a third, rounded up (small caps keep some slack). Most of
+ * the requests measured read in proportion to the page they return, whatever the size of the site.
+ * The exceptions are O(entries): the sitemap index (a count of the indexable paths, 1 row a path;
+ * a chunk reads 1 row a path it skips and 1 a URL per locale) and a theme list that
+ * counts its total or filters on a field without an index (page.static keeps the cap of a home
+ * page that did; the test theme's now reads 467 rows through the index). The audit prune reads 4
+ * rows a pruned row, 1,000 a tick. page.hit and media.serve read no D1 row.
  * page.list counts nothing unless its route sets `count`: it reads its page and one entry past
  * it, O(perPage + offset); its cap is page 2 at the widest page (`limits.listPageSize`).
  *
@@ -120,11 +119,51 @@ const request = (
  * media: no second and third pass over the page for the locale and relation rows. Measured:
  * page 2 at 48 a page 495 rows (was 1,621), a search for a word in a tenth of the entries 631
  * (was 2,020), the feed 157 at five locales (was 475) and 154 at two (was 607). Each cap is the
- * worst plus about a third.
+ * worst plus about a third. A search now reads its page in the order of the search index: 221
+ * rows, whatever the word, and 490 in a language that falls back to the default one.
  *
  * Review note on `rowsReadMax` of page.list (700 → 500): `limits.listPageSize` on Free went from
  * 48 to 36 entries a page. Measured: page 2 at 36 a page 375 rows (377 on the real account).
  * The cap is that plus a third.
+ *
+ * Review note on `rowsReadMax` of api.read (20,000 → 12,200), admin.read (20,000 → 7,000) and
+ * admin.dashboard (12,000 → 2,000), measured on 2026-12-26 on local D1: each cap is the worst of
+ * the class's bounded requests (`test/helpers/bounded.ts`) plus a third, rounded up to 50. Those
+ * read the same at 1,000 and at 10,000 entries, so the caps hold at both.
+ * - api.read: 9,132 rows, an anonymous page of 100 at offset 500 (`ANONYMOUS_MAX_OFFSET`) in a
+ *   language that falls back to the default one: the cap is that plus a third. 6,425 in the default
+ *   language with a filter most entries pass, 4,021 without, 3,001 for a list of 100 `ids`. The
+ *   same page of a search for a word of every entry reads 10,652, within the cap by less than that
+ *   third; its first page of 20 reads 785. Two searches pass the cap, and no test holds them:
+ *   - languages that share a range in layers 1 and 2 of the search index (`content/fts.ts`: `en` and
+ *     `sv`, `pt` and `zh`, `es` and `pl`, and others), on a site with both and thousands of entries on
+ *     one instant: a search in one also reads the other's rows there. Measured: 10,473 for a first
+ *     page, 16,073 for 100 entries at offset 500. The results are right.
+ *   - a collection without localized fields, whose rows are read in every language: about 1,200 a
+ *     language for 100 entries at offset 500, so about 10 languages pass it.
+ * - admin.read: 5,219 rows, 100 `ids` in the draft version, with their total; 3,408 in the live
+ *   version, 2,777 in the admin list. A page of 100 reads up to 2,740 in one locale without a
+ *   total and 2,200 in the admin list, whose totals are counters.
+ * - admin.dashboard: 1,483 rows, the owner's.
+ *
+ * No cap holds the requests of these classes that read in proportion to the site or to what
+ * matches. The tests measure and print them. Their rows at 1,000 and at 10,000 entries:
+ * - Anonymous: a filter most entries pass, in a locale few entries have: 3,577 and 30,037. And any
+ *   search while the search index holds rows of an older version (until `nilpress reindex` has
+ *   run once): for a word of every entry 15,459 and 150,346, and 21,657 and 201,657 for 100 entries
+ *   at offset 500. The search page then reads 5,032 and 50,032.
+ * - Signed in, a list in one locale with its total: 4,685 and 22,528 for 100 entries in the draft
+ *   version, 8,999 and 28,411 at offset 980; without the total, in a locale few entries have,
+ *   3,991 and 30,991.
+ * - The admin list (`locale=*`): `missingLocale` where few entries pass it 2,093 and 20,093,
+ *   `hasLocale` likewise 1,968 and 10,968, a `where` 5,303 and 31,761, two filters together 5,147
+ *   and 32,146, a search for a word of every entry 10,234 and 91,237, and a deep `offset` (about a
+ *   row or more for each entry it skips).
+ * - The counts of a form's inbox (`GET /forms/:form/counts`): a row a submission, 1,007 at 1,000
+ *   submissions.
+ * A preview (`?preview=1`) finds its entry by slug, so it reads about 4 rows for each entry that
+ * has a draft, on top of the page's own. With 40 drafts on the reference site: 299 for an entry
+ * without a draft, 317 for one with a draft.
  */
 export const ENDPOINT_CLASSES: readonly EndpointClass[] = [
   request('page.hit', 0, 0, 0, 0),
@@ -136,9 +175,9 @@ export const ENDPOINT_CLASSES: readonly EndpointClass[] = [
   request('crawl.sitemap', 2, 0, 0, 2_700),
   request('crawl.feed', 2, 0, 0, 250),
   request('media.serve', 0, 1, 0, 0),
-  request('api.read', 2, 0, 0, 20_000),
-  request('admin.read', 3, 0, 0, 20_000),
-  request('admin.dashboard', 3, 0, 0, 12_000),
+  request('api.read', 2, 0, 0, 12_200),
+  request('admin.read', 3, 0, 0, 7_000),
+  request('admin.dashboard', 3, 0, 0, 2_000),
   request('admin.save', 4, 0, 0, 200),
   request('admin.publish', 5, 0, 1, 300),
   request('auth.salt', 2, 0, 0, 20),
@@ -155,11 +194,15 @@ export const ENDPOINT_CLASSES: readonly EndpointClass[] = [
   // Review note: the per-job maximum is 4 D1 calls and 2 R2 calls, with split databases (one
   // database makes no more). 4 D1: purge.flush (the aux read, its backoff's read in DB, then a
   // write to each database, the np_jobs row in the aux one) and the media turn of uploads.sweep
-  // (the aux read, its read and delete in DB, the np_jobs row). 2 R2: the forms turn of
-  // uploads.sweep (a prefix list and a delete). auth.cleanup and audit.prune make 3 D1 calls.
+  // (the aux read, its read and delete in DB, the np_jobs row), and counters.recount (the aux
+  // read, the start or the read of the recounts in DB, one step, the np_jobs row). 2 R2: the
+  // forms turn of uploads.sweep (a prefix list and a delete). auth.cleanup and audit.prune make
+  // 3 D1 calls.
   // Rows: audit.prune reads about 4,000 (a full batch of 1,000); purge.flush about 2,000 with a
   // full queue (500 tags: its count and sorted read, then a delete that looks each of the 100
-  // sent tags up by key); an idle tick about 10.
+  // sent tags up by key); counters.recount up to 2,950 in two locales
+  // (`RECOUNT_BATCH` entries, each with a draft), and about 450 more for each further locale (3,379
+  // with three, 4,285 with five); an idle tick about 10.
   { id: 'cron.tick', kind: 'cron', d1Max: 4, r2Max: 2, fetchMax: 40, rowsReadMax: 6_000 },
 ]
 

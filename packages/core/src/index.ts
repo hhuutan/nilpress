@@ -191,6 +191,8 @@ export { SITE_SINGLETON } from './site/settings'
 export {
   defineTheme,
   type FormRenderInfo,
+  FREE_FALLBACK_LIST_MAX_PAGE,
+  FREE_LIST_MAX_PAGE,
   type HeadState,
   type ImgOptions,
   type MediaRef,

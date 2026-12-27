@@ -20,6 +20,7 @@ import { attachments, defineForm } from '../src/forms/define'
 import { usageStatements } from '../src/media/usage'
 import { definePlugin } from '../src/plugins/define'
 import { extendTheme } from '../src/site/extend-theme'
+import { FREE_LIST_MAX_PAGE } from '../src/site/theme'
 import { ENDPOINT_CLASSES } from '../src/system/contract'
 import { createScheduledHandler } from '../src/system/scheduled'
 import { newId } from '../src/util/id'
@@ -712,6 +713,15 @@ describe('pages', () => {
     const { res, counts } = await counted.expectWithin('page.list', () => send('/projects?page=2'))
     expect(res.status).toBe(200)
     expect(counts.d1).toBe(1)
+  })
+
+  it('a list page past the Free page cap is a 404 within page.notFound, its list unread', async () => {
+    const { res } = await counted.expectWithin('page.notFound', () =>
+      send(`/projects?page=${FREE_LIST_MAX_PAGE + 1}`),
+    )
+    expect(res.status).toBe(404)
+    const sql = counted.log().flatMap((call) => (call.binding === 'd1' ? call.sql : []))
+    expect(sql.filter((s) => s.includes('FROM c_projects'))).toEqual([])
   })
 
   it('page.search', async () => {

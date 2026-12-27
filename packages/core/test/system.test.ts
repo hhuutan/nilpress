@@ -11,9 +11,10 @@ import { RoleStore } from '../src/auth/roles'
 import { SESSION_COOKIE } from '../src/auth/sessions'
 import { TokenStore } from '../src/auth/tokens'
 import { UserStore } from '../src/auth/users'
+import { counterTablesOf, rebuildCountersSql } from '../src/content/counters'
 import { defineCollection, defineConfig, type NilpressConfigInput } from '../src/content/define'
 import { ContentRepo } from '../src/content/repo'
-import { resolveConfig } from '../src/content/resolve'
+import { type ResolvedCollection, resolveConfig } from '../src/content/resolve'
 import { richText, slug, text } from '../src/fields/builders'
 import { createWorker } from '../src/index'
 import { PathIndex } from '../src/site/paths'
@@ -21,7 +22,7 @@ import { type PurgeClient, type PurgeResult, PurgeService } from '../src/site/pu
 import { buildRouteTable } from '../src/site/router'
 import { defineTheme, type ThemeRoute } from '../src/site/theme'
 import { ENDPOINT_CLASSES, type EndpointClass } from '../src/system/contract'
-import { type JobName, pickJob, type TickState } from '../src/system/jobs'
+import { type JobName, pickJob, RECOUNT_BATCH, type TickState } from '../src/system/jobs'
 import { createScheduledHandler } from '../src/system/scheduled'
 import { countDb } from './helpers/count-db'
 import { countedEnv } from './helpers/count-env'
@@ -234,7 +235,16 @@ describe('ContentRepo.reindexBatch', () => {
     expect(rows.length).toBeGreaterThan(config.limits.maintenanceBatch)
     const columns = new Set(rows.flatMap((r) => Object.keys(r)))
     expect([...columns].sort()).toEqual(
-      ['body', 'body__html', 'entry_id', 'id', 'locale', 'title', 'updated_at'].sort(),
+      [
+        'body',
+        'body__html',
+        'created_at',
+        'entry_id',
+        'id',
+        'locale',
+        'title',
+        'updated_at',
+      ].sort(),
     )
     // A rich text field's HTML is not read: only whether it has any, which decides how its
     // document is decoded.
@@ -475,6 +485,7 @@ describe('system routes', () => {
     for (const path of [
       '/api/v1/system/reindex',
       '/api/v1/system/paths/reconcile',
+      '/api/v1/system/counters/recount',
       '/api/v1/system/cache/purge',
     ]) {
       const anonymous = await post(app, path)
@@ -529,6 +540,24 @@ describe('system routes', () => {
     expect(reconcile.body).toEqual({ processed: 1, cursor: 'projects:' })
   })
 
+  it('recounts the counters of every collection, but no singleton', async () => {
+    const app = await appWith(null, { ...input, limits: { maintenanceBatch: 3 } })
+    await repo.create('notes', { locales: { en: { title: 'A note' } } }, null)
+    const ids = (await makeProjects(4)).sort()
+    const read = () => rowsOf('SELECT * FROM np_counters WHERE n <> 0 ORDER BY collection, key')
+    const exact = await read()
+    await db.exec('UPDATE np_counters SET n = n + 5')
+    const recount = async (body: unknown) =>
+      (await post(app, '/api/v1/system/counters/recount', { token: ownerToken, body })).body
+    expect(await recount({})).toEqual({ processed: 0, cursor: 'notes:' })
+    expect(await recount({ cursor: 'notes:' })).toEqual({ processed: 1, cursor: 'projects:' })
+    const cursor = `projects:${ids[2]}`
+    expect(await recount({ cursor: 'projects:' })).toEqual({ processed: 3, cursor })
+    expect(await recount({ cursor })).toEqual({ processed: 1, cursor: null })
+    expect(await read()).toEqual(exact)
+    expect(await recount({ collection: 'notes' })).toEqual({ processed: 1, cursor: null })
+  })
+
   it('refuses an unknown or ineligible collection and a malformed cursor', async () => {
     const app = await appWith(null)
     const bad = async (path: string, body: unknown) => {
@@ -539,6 +568,7 @@ describe('system routes', () => {
     await bad('/api/v1/system/reindex', { collection: 'nope' })
     await bad('/api/v1/system/reindex', { collection: 'categories' })
     await bad('/api/v1/system/paths/reconcile', { collection: 'contact-info' })
+    await bad('/api/v1/system/counters/recount', { collection: 'contact-info' })
     await bad('/api/v1/system/reindex', { cursor: 'no-colon' })
     await bad('/api/v1/system/reindex', { cursor: 'categories:abc' })
     await bad('/api/v1/system/reindex', { collection: 'notes', cursor: 'projects:abc' })
@@ -778,7 +808,7 @@ describe('createScheduledHandler', () => {
         aux
           .prepare(
             'INSERT INTO np_jobs (name, last_run_at, more) VALUES ' +
-              "('auth.cleanup', ?1, 0), ('uploads.sweep', ?1, 0), ('audit.prune', ?1, 0)",
+              "('auth.cleanup', ?1, 0), ('uploads.sweep', ?1, 0), ('audit.prune', ?1, 0), ('counters.recount', ?1, 0)",
           )
           .bind(at),
       ])
@@ -846,8 +876,17 @@ describe('createScheduledHandler', () => {
   it('rotates the maintenance jobs', async () => {
     await seed({ tags: 0 })
     const at = '2026-11-28T03:05:00.000Z'
-    for (let i = 0; i < 4; i++) await tick(at)
-    expect(cronLog()).toEqual(['auth.cleanup', 'uploads.sweep', 'audit.prune', 'idle'])
+    // The counter recount never ran: it has a tick per collection, once nothing else is due.
+    for (let i = 0; i < 7; i++) await tick(at)
+    expect(cronLog()).toEqual([
+      'auth.cleanup',
+      'uploads.sweep',
+      'audit.prune',
+      'counters.recount',
+      'counters.recount',
+      'counters.recount',
+      'idle',
+    ])
     expect(await sessions()).toBe(0)
     expect(await audit()).toBe(0)
     // Nothing is due again until the jobs' timers pass.
@@ -1025,6 +1064,9 @@ describe('createScheduledHandler', () => {
 
   it('a purge that cannot progress does not starve the other jobs', async () => {
     await seed({ tags: 500 })
+    await db.exec(
+      "INSERT INTO np_jobs (name, last_run_at, more) VALUES ('counters.recount', '2026-11-28T03:00:00.000Z', 0)",
+    )
     const busy = new FakeClient()
     busy.script.push(...Array(10).fill({ ok: false, retryable: true, status: 429 }))
     // A tick a minute: each refusal's backoff (12-18 s) has passed by the next one.
@@ -1068,6 +1110,108 @@ describe('createScheduledHandler', () => {
       expect(cronLog()).toEqual(['purge.flush', 'auth.cleanup', 'uploads.sweep', 'audit.prune'])
     })
   }
+
+  it('counters.recount runs weekly and walks every collection in RECOUNT_BATCH batches', async () => {
+    // The batch of the job is its own, whatever `limits.maintenanceBatch` says.
+    const cfg: NilpressConfigInput = { ...input, limits: { ...input.limits, maintenanceBatch: 2 } }
+    await makeProjects(5)
+    await repo.create('notes', { locales: { en: { title: 'A note' } } }, null)
+    // Two full batches of projects and 5 more: rows written in SQL, then counted.
+    const ids = Array.from({ length: 2 * RECOUNT_BATCH }, (_, i) => `bulk${i}`)
+    await db
+      .prepare('INSERT INTO c_projects__draft (id) SELECT value FROM json_each(?)')
+      .bind(JSON.stringify(ids))
+      .run()
+    const projects = config.collections.get('projects') as ResolvedCollection
+    await db.batch(rebuildCountersSql(counterTablesOf(projects)).map((sql) => db.prepare(sql)))
+    const read = () =>
+      rowsOf('SELECT collection, key, n FROM np_counters WHERE n <> 0 ORDER BY collection, key')
+    const exact = await read()
+    // Wrong counters, and what an earlier recount left of this and of a removed collection.
+    const drift = async () => {
+      await db.exec('UPDATE np_counters SET n = n + 5')
+      await db.exec("INSERT INTO np_counters VALUES ('gone', '~total', 3), ('notes', '~total', 3)")
+      await db.exec("INSERT INTO np_counter_recounts VALUES ('gone', 'a')")
+    }
+    await drift()
+    const start = Date.parse('2026-11-28T03:05:00.000Z')
+    const others = (at: string) =>
+      db
+        .prepare(
+          'INSERT OR REPLACE INTO np_jobs (name, last_run_at, more) VALUES ' +
+            "('auth.cleanup', ?1, 0), ('uploads.sweep', ?1, 0), ('audit.prune', ?1, 0)",
+        )
+        .bind(at)
+        .run()
+    const counted = countedEnv(env)
+    const one = async (ms: number) => {
+      const at = new Date(start + ms).toISOString()
+      await others(at)
+      counted.reset()
+      await tick(at, counted.env, new FakeClient(), cfg)
+      expect(counted.d1(), JSON.stringify(counted.log())).toBeLessThanOrEqual(TICK.d1Max)
+      const [row] = await rowsOf("SELECT more FROM np_jobs WHERE name = 'counters.recount'")
+      const left = await rowsOf('SELECT collection FROM np_counter_recounts ORDER BY collection')
+      return { more: row?.more, left: left.map((r) => r.collection) }
+    }
+    // categories (empty), notes (1 entry), then the projects.
+    const seen = []
+    for (let i = 0; i < 5; i++) seen.push(await one(i * 60_000))
+    expect(seen).toEqual([
+      { more: 1, left: ['notes', 'projects'] },
+      { more: 1, left: ['projects'] },
+      { more: 1, left: ['projects'] },
+      { more: 1, left: ['projects'] },
+      { more: 0, left: [] },
+    ])
+    expect(cronLog()).toEqual(Array(5).fill('counters.recount'))
+    expect((await read()).filter((r) => r.collection !== 'gone')).toEqual(exact)
+    expect(await rowsOf("SELECT key FROM np_counters WHERE key >= '~'")).toEqual([])
+
+    // Nothing for a week after its last tick, then a new run.
+    const WEEK = 7 * 24 * 3_600_000
+    await one(5 * 60_000)
+    await one(4 * 60_000 + WEEK - 1)
+    expect(cronLog().slice(-2)).toEqual(['idle', 'idle'])
+    await db.exec("DELETE FROM np_counters WHERE collection = 'gone'")
+    await drift()
+    for (let i = 0; i < 5; i++) await one(4 * 60_000 + WEEK + i * 60_000)
+    expect(cronLog().slice(-5)).toEqual(Array(5).fill('counters.recount'))
+    expect((await read()).filter((r) => r.collection !== 'gone')).toEqual(exact)
+  })
+
+  it('a recount whose step fails goes on at the next tick', async () => {
+    await makeProjects(3)
+    const at = '2026-11-28T03:05:00.000Z'
+    await db
+      .prepare(
+        'INSERT INTO np_jobs (name, last_run_at, more) VALUES ' +
+          "('auth.cleanup', ?1, 0), ('uploads.sweep', ?1, 0), ('audit.prune', ?1, 0)",
+      )
+      .bind(at)
+      .run()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failing = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (sql.startsWith('UPDATE np_counter_recounts')) throw new Error('down')
+            return target.prepare(sql)
+          }
+        }
+        const value = Reflect.get(target, prop)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const more = async () =>
+      (await rowsOf("SELECT more FROM np_jobs WHERE name = 'counters.recount'"))[0]?.more
+    await tick(at, { ...env, DB: failing })
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(await more()).toBe(1)
+    for (let i = 0; i < 3; i++) await tick(at)
+    expect(await more()).toBe(0)
+    expect(await rowsOf('SELECT * FROM np_counter_recounts')).toEqual([])
+  })
 
   it('writes the job row once and idles without it', async () => {
     await seed({ tags: 0 })
@@ -1164,5 +1308,32 @@ describe('pickJob', () => {
   it('a due purge flush still goes first', () => {
     const overdue = state({ ...recent, 'auth.cleanup': 5 * HOUR })
     expect(pickJob({ ...overdue, purgeBacklog: 1 }, at)).toBe('purge.flush')
+  })
+
+  it('a recount in progress waits for every other job, and takes turns with a stalled flush', () => {
+    const MINUTE = 60_000
+    const none = { 'auth.cleanup': 1, 'uploads.sweep': 1, 'audit.prune': 1 }
+    const during = (lastRun: Partial<Record<JobName, number>>, over: Partial<TickState> = {}) => {
+      const s = { ...state({ ...none, 'counters.recount': MINUTE, ...lastRun }), deliveries: 0 }
+      s.jobs.set('counters.recount', { ...s.jobs.get('counters.recount'), more: true } as never)
+      return { ...s, ...over }
+    }
+    expect(pickJob(during({}), at)).toBe('counters.recount')
+    expect(pickJob(during({}, { deliveries: 1 }), at)).toBe('deliveries')
+    expect(pickJob(during({}, { purgeBacklog: 1 }), at)).toBe('purge.flush')
+    // Due on its timer, long before it would be overdue.
+    expect(pickJob(during({ 'uploads.sweep': 15 * MINUTE }), at)).toBe('uploads.sweep')
+    expect(pickJob(during({ 'auth.cleanup': HOUR }), at)).toBe('auth.cleanup')
+    expect(pickJob(during({ 'audit.prune': 24 * HOUR }), at)).toBe('audit.prune')
+    const left = during({})
+    left.jobs.set('audit.prune', { lastRunAt: ago(1), more: true })
+    expect(pickJob(left, at)).toBe('audit.prune')
+    const stalled = (ms: number) => {
+      const s = during({}, { purgeBacklog: 1 })
+      s.jobs.set('purge.flush', { lastRunAt: ago(ms), more: true })
+      return pickJob(s, at)
+    }
+    expect(stalled(2 * MINUTE)).toBe('purge.flush')
+    expect(stalled(1)).toBe('counters.recount')
   })
 })

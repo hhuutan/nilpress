@@ -1,6 +1,7 @@
 import type { NilpressEnv } from '../app'
 import { pruneAuditLog } from '../audit/audit'
 import { cleanupExpired } from '../auth/bootstrap'
+import { counterTablesOf, recountStep, startRecountStatements } from '../content/counters'
 import type { ResolvedConfig } from '../content/resolve'
 import { countingFetch, HookBus } from '../events/bus'
 import type { DomainEvent, HookContext } from '../events/types'
@@ -24,6 +25,7 @@ export type JobName =
   | 'auth.cleanup'
   | 'audit.prune'
   | 'uploads.sweep'
+  | 'counters.recount'
 
 /** What the cron has read before it picks a job: `np_jobs`, and the backlogs. */
 export type TickState = {
@@ -79,6 +81,7 @@ export type Job = {
 
 const MINUTE_MS = 60_000
 const HOUR_MS = 60 * MINUTE_MS
+const WEEK_MS = 7 * 24 * HOUR_MS
 /**
  * An upload is swept only this long after it expired: a PUT still streaming at its expiry, or a
  * completion that read its row just before, never races the sweep.
@@ -257,8 +260,78 @@ const uploadsSweep: Job = {
   },
 }
 
+/**
+ * The entries one tick of `counters.recount` counts, on every platform. Not
+ * `limits.maintenanceBatch`: that sizes a request (`system.batch`, at most 1,000 rows), and at 5
+ * entries a tick a run over 10,000 entries would take 33 hours.
+ *
+ * Review note (2026-12-26, local D1): a tick with a full batch of the dearest entries, each live
+ * and with a draft in two locales, reads 2,950 rows with the swap at the end, under half of
+ * `cron.tick`'s cap of 6,000 (100 entries read 3,270), in 4 D1 calls, the class's cap. Measured
+ * again by `rows-budget.test.ts`.
+ */
+export const RECOUNT_BATCH = 90
+
+/**
+ * Counts every collection's entries into its counters again, a week after the last run, to put
+ * right what a write outside the site left wrong. A run starts the recount of every collection
+ * and takes one `recountStep` of `RECOUNT_BATCH` entries a tick, collection by
+ * collection in name order; a recount another caller started (`nilpress counters recount`) is
+ * finished with the rest. A run in progress is `more`: a step that fails is tried again on a
+ * later tick, so the run does not stop half-way for a week.
+ */
+const countersRecount: Job = {
+  name: 'counters.recount',
+  due: (s, at) => sinceLast(s, 'counters.recount', at, WEEK_MS),
+  async run({ config, dbs, state }) {
+    const db = dbs.main
+    const locales = config.locales.available
+    const cols = [...config.collections.values()]
+      .filter((c) => !c.singleton)
+      .map(counterTablesOf)
+      .sort((a, b) => (a.collection < b.collection ? -1 : 1))
+    const inProgress = state.jobs.get('counters.recount')?.more === true
+    if (!inProgress) {
+      await db.batch([
+        db.prepare('DELETE FROM np_counter_recounts'),
+        db.prepare("DELETE FROM np_counters WHERE key >= '~'"),
+        ...startRecountStatements(db, cols, { locales, restart: true }),
+      ])
+    }
+    try {
+      const at = new Map(cols.map((t) => [t.collection, '']))
+      if (inProgress) {
+        const { results } = await db
+          .prepare('SELECT collection, cursor FROM np_counter_recounts')
+          .all<{ collection: string; cursor: string }>()
+        at.clear()
+        for (const r of results) at.set(r.collection, r.cursor)
+      }
+      const [first, ...rest] = cols.filter((t) => at.has(t.collection))
+      if (first === undefined) return { more: false }
+      const { done } = await recountStep(db, first, {
+        limit: RECOUNT_BATCH,
+        restart: false,
+        locales,
+        cursor: at.get(first.collection) as string,
+      })
+      return { more: !done || rest.length > 0 }
+    } catch (err) {
+      console.error('Nilpress: a step of the counter recount failed', err)
+      return { more: true }
+    }
+  },
+}
+
 /** Every job, in the order the picker tries the ones that come due on a timer. */
-export const JOBS: readonly Job[] = [purgeFlush, deliveries, authCleanup, uploadsSweep, auditPrune]
+export const JOBS: readonly Job[] = [
+  purgeFlush,
+  deliveries,
+  authCleanup,
+  uploadsSweep,
+  auditPrune,
+  countersRecount,
+]
 
 /**
  * How long after its last run a due timer job is overdue: it then goes before queued
@@ -282,11 +355,14 @@ const byLastRun = (state: TickState, filter: (j: Job) => boolean) =>
  * The job to run this tick, or `null`: a due purge flush that is not stalled; queued deliveries,
  * unless a timer job is overdue (see `OVERDUE_MS`; a job that never ran is; the one that ran
  * longest ago goes first); a job that left work (the one that ran longest ago first); else the
- * first job due on its timer.
+ * first job due on its timer. The counter recount takes a tick per `RECOUNT_BATCH` entries, a
+ * long run on a large site, so it only gets the ticks no other job wants, and takes turns with a
+ * stalled flush.
  */
 export function pickJob(state: TickState, at: Date): JobName | null {
   const named = (name: JobName) => JOBS.find((j) => j.name === name) as Job
   const purgeDue = named('purge.flush').due(state, at)
+  const waits = (j: Job) => j.name === 'purge.flush' || j.name === 'counters.recount'
   if (purgeDue && !purgeStalled(state)) return 'purge.flush'
   if (named('deliveries').due(state, at)) {
     const overdue = byLastRun(state, (j) => {
@@ -295,15 +371,18 @@ export function pickJob(state: TickState, at: Date): JobName | null {
     })
     return overdue[0]?.name ?? 'deliveries'
   }
-  const more = byLastRun(
-    state,
-    (j) => j.name !== 'purge.flush' && state.jobs.get(j.name)?.more === true,
-  )
+  const more = byLastRun(state, (j) => !waits(j) && state.jobs.get(j.name)?.more === true)
   if (more[0] !== undefined) return more[0].name
-  const timed = JOBS.find((j) => j.name !== 'purge.flush' && j.due(state, at))
+  const timed = JOBS.find((j) => !waits(j) && j.due(state, at))
   if (timed !== undefined) return timed.name
-  // A stalled flush tries again once the others have had their turn.
-  return purgeDue ? 'purge.flush' : null
+  // The two that wait for every other job: the one that ran longest ago first.
+  const waiting = byLastRun(state, (j) => {
+    if (j.name === 'purge.flush') return purgeDue
+    return (
+      j.name === 'counters.recount' && (state.jobs.get(j.name)?.more === true || j.due(state, at))
+    )
+  })
+  return waiting[0]?.name ?? null
 }
 
 /**

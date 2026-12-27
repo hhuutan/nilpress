@@ -11,6 +11,9 @@ export interface SystemTarget {
   token: string
 }
 
+/** The maintenance routes that work in batches (`POST /api/v1/system/<kind>`). */
+export type BatchKind = 'reindex' | 'paths/reconcile' | 'counters/recount'
+
 export interface BatchResult {
   /** Entries processed over all calls. */
   processed: number
@@ -18,6 +21,11 @@ export interface BatchResult {
   failedAt: string | null
   /** The error message when a call failed. */
   error?: string
+  /**
+   * The run cannot go on from `failedAt`, only start again from the beginning: a reindex gave up
+   * (409) because rows of an older version kept coming back, and some are left before that cursor.
+   */
+  restart?: true
 }
 
 export interface PurgeResult {
@@ -33,7 +41,29 @@ export interface PurgeResult {
 export const formatPurge = (p: PurgeResult) =>
   `Cache purge: mode ${p.mode}, purged: ${p.purged ? 'yes' : 'no'}, queued ${p.queued}.`
 
-class SystemCallError extends Error {}
+class SystemCallError extends Error {
+  /** The HTTP status, when the site answered with an error. */
+  readonly status: number | undefined
+
+  constructor(message: string, status?: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+/**
+ * What to do after a run that failed: the words before the command to run, and the cursor that
+ * command goes on from (`null`: it starts from the beginning).
+ */
+export const howToGoOn = (r: BatchResult): { words: string; cursor: string | null } =>
+  r.restart === true
+    ? {
+        words:
+          'Stop what keeps writing search rows of an older version (a Worker of that version, or a ' +
+          'script), then start again from the beginning with:',
+        cursor: null,
+      }
+    : { words: 'Continue with:', cursor: r.failedAt }
 
 async function callSystem(target: SystemTarget, path: string, body: unknown): Promise<unknown> {
   let res: Response
@@ -60,7 +90,10 @@ async function callSystem(target: SystemTarget, path: string, body: unknown): Pr
       res.status === 401 || res.status === 403
         ? ' (the token needs the settings.manage permission)'
         : ''
-    throw new SystemCallError(`${path} answered ${res.status}${hint}: ${text.slice(0, 300)}`)
+    throw new SystemCallError(
+      `${path} answered ${res.status}${hint}: ${text.slice(0, 300)}`,
+      res.status,
+    )
   }
   try {
     return JSON.parse(text)
@@ -78,7 +111,7 @@ async function callSystem(target: SystemTarget, path: string, body: unknown): Pr
  */
 export async function runBatches(
   target: SystemTarget,
-  kind: 'reindex' | 'paths/reconcile',
+  kind: BatchKind,
   start: { collection?: string; cursor?: string },
   onBatch: (b: { processed: number; total: number; cursor: string | null }) => void = () => {},
 ): Promise<BatchResult> {
@@ -106,7 +139,8 @@ export async function runBatches(
       }
     } catch (err) {
       if (!(err instanceof SystemCallError)) throw err
-      return { processed: total, failedAt: cursor, error: err.message }
+      const failed: BatchResult = { processed: total, failedAt: cursor, error: err.message }
+      return kind === 'reindex' && err.status === 409 ? { ...failed, restart: true } : failed
     }
     total += r.processed
     onBatch({ processed: r.processed, total, cursor: r.cursor })
@@ -166,11 +200,15 @@ function resumeCommand(
   ].join(' ')
 }
 
-async function batchCommand(
-  cmd: 'reindex' | 'paths reconcile',
-  kind: 'reindex' | 'paths/reconcile',
-  { args, io }: CommandContext,
-): Promise<number> {
+/** The words of each command and what its last line says. */
+const BATCH_COMMANDS: Record<BatchKind, { cmd: string; done: string }> = {
+  reindex: { cmd: 'reindex', done: 'Reindexed' },
+  'paths/reconcile': { cmd: 'paths reconcile', done: 'Reconciled' },
+  'counters/recount': { cmd: 'counters recount', done: 'Recounted' },
+}
+
+async function batchCommand(kind: BatchKind, { args, io }: CommandContext): Promise<number> {
+  const { cmd, done } = BATCH_COMMANDS[kind]
   const v = parseOptions(args, OPTIONS)
   const target = await targetOf(v.url, io)
   const r = await runBatches(
@@ -186,12 +224,20 @@ async function batchCommand(
       ),
   )
   if (r.error !== undefined) {
+    const { words, cursor } = howToGoOn(r)
     io.stderr.write(
-      `${r.error}\nStopped after ${r.processed} entries. Continue with:\n  ${resumeCommand(cmd, v.collection, r.failedAt, v.url)}\n`,
+      `${r.error}\nStopped after ${r.processed} entries. ${words}\n  ${resumeCommand(cmd, v.collection, cursor, v.url)}\n`,
     )
     return 1
   }
-  io.stdout.write(`${cmd === 'reindex' ? 'Reindexed' : 'Reconciled'} ${r.processed} entries.\n`)
+  // The site answers without a cursor only once no row of an older version is left.
+  const complete =
+    kind !== 'reindex'
+      ? ''
+      : v.collection === undefined
+        ? ' The search index is complete.'
+        : ` The search index of ${v.collection} is complete.`
+  io.stdout.write(`${done} ${r.processed} entries.${complete}\n`)
   if (kind === 'paths/reconcile') {
     // Changed URLs leave cached pages behind otherwise.
     try {
@@ -208,11 +254,13 @@ async function batchCommand(
 }
 
 /** `nilpress reindex [--collection <c>] [--cursor <c>] [--url <origin>]` */
-export const reindexCommand = (ctx: CommandContext) => batchCommand('reindex', 'reindex', ctx)
+export const reindexCommand = (ctx: CommandContext) => batchCommand('reindex', ctx)
 
 /** `nilpress paths reconcile [--collection <c>] [--cursor <c>] [--url <origin>]` */
-export const reconcileCommand = (ctx: CommandContext) =>
-  batchCommand('paths reconcile', 'paths/reconcile', ctx)
+export const reconcileCommand = (ctx: CommandContext) => batchCommand('paths/reconcile', ctx)
+
+/** `nilpress counters recount [--collection <c>] [--cursor <c>] [--url <origin>]` */
+export const recountCommand = (ctx: CommandContext) => batchCommand('counters/recount', ctx)
 
 /** `nilpress cache purge [--url <origin>]` */
 export async function cachePurgeCommand({ args, io }: CommandContext): Promise<number> {

@@ -1,5 +1,6 @@
 import type { FieldKind } from '../fields/types'
 import { ident } from '../util/ident'
+import { backfillStatements } from './backfill'
 import { columnSql, ddlFor, indexSql } from './ddl'
 import type { TableSpec } from './model'
 import { applyRenamePlan, type RenamePlan } from './renames'
@@ -52,6 +53,8 @@ export function diffSnapshots(
   const warnings: string[] = []
   const manual: string[] = []
   let destructive = false
+  // Indexes created on tables that already exist (a new table starts empty).
+  let newIndexes = 0
 
   const diffTable = (a: Plain, b: Plain) => {
     const oldCols = new Map(a.columns.map((c) => [c.name, c]))
@@ -91,6 +94,7 @@ export function diffSnapshots(
       const o = oldIdx.get(i.name)
       if (!o || o.unique !== i.unique || !same(o.columns, i.columns)) {
         indexCreates.push(indexSql(a.name, i))
+        newIndexes++
       }
     }
   }
@@ -141,10 +145,34 @@ export function diffSnapshots(
     destructive = true
   }
 
+  // Filled right after the columns are added, before any index on them exists: an UPDATE of an
+  // indexed column also rewrites its index entries (measured at 10,000 entries on local D1: 3
+  // rows written per row with the index, 1 without).
+  const localizedNow = (opts.renames?.moves ?? []).filter((m) => m.localized)
+  const backfills = backfillStatements(
+    old,
+    next,
+    localizedNow.map((m) => `${m.collection}.${m.field}`),
+  )
+  for (const s of backfills) {
+    // The counters write a few rows per collection, whatever its size.
+    const table = /^UPDATE (\w+) /.exec(s)?.[1]
+    if (table === undefined) continue
+    warnings.push(`fills copied columns: writes one row per row of ${table}`)
+  }
+
+  // Creating an index writes about one row per row of its table.
+  if (newIndexes > 0) {
+    warnings.push(
+      `new indexes on existing tables (${newIndexes}): creating one writes about one row per row of its table; on Workers Free (100,000 rows written a day) apply this migration on a day with room`,
+    )
+  }
+
   return {
     statements: [
       ...created,
       ...columnAdds,
+      ...backfills,
       ...indexChanges,
       ...indexCreates,
       ...columnDrops,

@@ -148,7 +148,7 @@ describe('site system tables', () => {
       'np_jobs',
       'np_deliveries',
     ])
-    expect(names.length).toBe(22 + schemaFor(cfg).length)
+    expect(names.length).toBe(24 + schemaFor(cfg).length)
   })
 
   it('applies twice without error', async () => {

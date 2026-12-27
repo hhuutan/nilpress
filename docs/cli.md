@@ -21,6 +21,7 @@ twice) or, with `--password-stdin`, from stdin.
 | [`user create`](#users) | Create a user |
 | [`user set-password`](#users) | Set a user's password |
 | [`reindex`](#maintenance) | Rebuild the search index |
+| [`counters recount`](#maintenance) | Count every collection's entries into its counters again |
 | [`paths reconcile`](#maintenance) | Rebuild the path index |
 | [`cache purge`](#maintenance) | Purge the whole site from the CDN cache |
 | [`backup`](#backup-and-restore) | Write a logical backup |
@@ -78,6 +79,18 @@ and then `DB_AUX`.
   warning. `--skip-backup` applies without it (Time Travel stays the way back); `--backup` also
   backs up a `--local` database.
 - Files that still contain `-- MANUAL:` lines are refused.
+- A migration that creates indexes on tables that already exist prints a warning
+  (`new indexes on existing tables (<n>)`) and writes it into the file: creating an index writes
+  about one row per row of its table, and Workers Free allows 100,000 rows written a day. Apply
+  such a migration on a day with room, especially on a site with many entries.
+- A migration that adds columns copied from other rows fills them with `UPDATE` statements right
+  after adding them, before creating their indexes, for example a live locale table's copy of
+  its entry's `created_at` and `published_at`. It warns (`fills copied columns`): such an
+  `UPDATE` writes one row per row of its table.
+- The migration that creates the entry counters (`np_counters`) counts the entries of every
+  existing collection into them. So does one that adds or drops a collection's draft tables, or
+  gives it its first localized field. It reads every entry of the collection and writes a few
+  rows.
 - The two databases are separate steps: a change that spans both is not atomic.
 
 ### Destructive changes
@@ -159,8 +172,8 @@ Remote changes ask for confirmation unless `--yes` is given.
 
 ## Maintenance
 
-`nilpress reindex`, `nilpress paths reconcile` and `nilpress cache purge` call the site over
-HTTP and need `NILPRESS_TOKEN`, an API token with `settings.manage` (created in the admin).
+`nilpress reindex`, `nilpress paths reconcile`, `nilpress counters recount` and
+`nilpress cache purge` call the site over HTTP and need `NILPRESS_TOKEN`, an API token with `settings.manage` (created in the admin).
 
 ```sh
 export NILPRESS_TOKEN=…
@@ -168,7 +181,7 @@ npx nilpress reindex --url https://www.example.com
 ```
 
 Options: `--url <origin>` (default `site.url`; the CLI refuses a `site.url` that is still a
-placeholder such as `www.example.com`, so pass `--url` with the real origin until you set it), and for `reindex` and `paths reconcile`
+placeholder such as `www.example.com`, so pass `--url` with the real origin until you set it), and for all but `cache purge`
 `--collection <c>` and `--cursor <c>`. A run processes entries in batches sized by
 [`limits`](configuration.md#platform-and-limits) until all are done; on a network error it
 prints the command that resumes it. `paths reconcile` ends with a cache purge.
@@ -176,7 +189,19 @@ prints the command that resumes it. `paths reconcile` ends with a cache purge.
 The token is never sent over `http:` except to `localhost`, `127.0.0.1` or `[::1]`, and the CLI
 does not follow redirects on these calls: a 3xx is an error naming its `Location`.
 
-`reindex` rewrites the search text of every entry, so run it **while nobody is editing**.
+`reindex` rewrites the search text of every entry and removes that of entries that no longer exist
+(deleted with SQL, or by an older version after a rollback), so run it **while nobody is editing**. It ends with
+`The search index is complete.` once no row of an older version is left. If it stops before that,
+run the command it prints, or start it again from the beginning: both are safe. When something keeps
+writing such rows while it runs (a Worker of an older version, or a script), it gives up with a 409
+after going over them 20 times. Stop the writer, then start again from the beginning, without
+`--cursor`, as the command it prints does: a cursor of that run passes over rows that are left.
+An upgraded site runs it once: see [scaling.md](scaling.md#the-search-index).
+
+`counters recount` counts the entries of each collection into the numbers the admin shows (totals,
+unpublished, in review, by language). Editors can go on working while it runs, and it can run
+beside the cron's weekly recount: the two finish it together. See
+[scaling.md](scaling.md#the-weekly-recount) for when to run it by hand.
 
 ## Backup and restore
 
@@ -184,7 +209,7 @@ does not follow redirects on these calls: a 3xx is an error naming its `Location
 `nilpress restore <file> [--local | --remote] [--db main|aux] [--yes] [--force]
 [--confirm-db <name>] [--url <origin>]`. What they write, what they leave out and the cautions
 are in [deployment.md](deployment.md#backups). `restore` needs an empty database unless
-`--force` is given, and is not atomic. After the import, `restore` sends `NILPRESS_TOKEN` for its reindex and cache-purge step, under the same placeholder and plain-`http:` rule as `reindex`, and it refuses before changing anything if that rule would stop it.
+`--force` is given, and is not atomic. After the import, `restore` sends `NILPRESS_TOKEN` for its last step (`reindex`, `counters recount`, then `cache purge`), under the same placeholder and plain-`http:` rule as `reindex`, and it refuses before changing anything if that rule would stop it.
 
 ## theme eject
 

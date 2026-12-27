@@ -89,7 +89,11 @@ export function usageStatements(
     return [db.prepare(DELETE_ALL).bind(collection, id)]
   }
   const ids = JSON.stringify([
-    ...new Set([...extractMediaIds(col, live), ...extractMediaIds(col, draft)]),
+    // One object without a draft.
+    ...new Set([
+      ...extractMediaIds(col, live),
+      ...(draft === live ? [] : extractMediaIds(col, draft)),
+    ]),
   ])
   return [
     db.prepare(DELETE_OTHERS).bind(collection, id, ids),

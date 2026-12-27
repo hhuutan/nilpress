@@ -130,6 +130,7 @@ describe('apiCacheKey', () => {
       `${SITE}${PROJECTS}?where%5Bfeatured%5D=true`,
     )
     expect(key(PROJECTS)).toBe(`${SITE}${PROJECTS}`)
+    expect(key(`${PROJECTS}?limit=5&after=abc`)).toBe(`${SITE}${PROJECTS}?after=abc&limit=5`)
   })
 
   it('folds q', () => {
@@ -214,6 +215,33 @@ describe('anonymous reads', () => {
     const bad = await request(app, `${PROJECTS}?limit=x`)
     expect(bad.res.status).toBe(400)
     expect(await stored(cache, `${PROJECTS}?limit=x`)).toBeUndefined()
+  })
+
+  it('a page after a cursor is not served the first page from the cache', async () => {
+    const { app } = await setup()
+    const newer = await project('Newer', 'newer')
+    const page = async (path: string) => {
+      const out = await request(app, path)
+      expect(out.res.status, path).toBe(200)
+      const body = JSON.parse(out.body)
+      return { cache: out.cache, next: body.next, ids: body.items.map((i: { id: string }) => i.id) }
+    }
+    const first = await page(`${PROJECTS}?limit=1`)
+    expect(first).toMatchObject({ cache: 'MISS', ids: [newer] })
+    const second = `${PROJECTS}?limit=1&after=${first.next}`
+    expect(await page(second)).toEqual({ cache: 'MISS', next: null, ids: [helloId] })
+    expect(await page(second)).toEqual({ cache: 'HIT', next: null, ids: [helloId] })
+  })
+
+  it('does not store the 400 of a list anonymous requests may not ask for', async () => {
+    const { app, cache } = await setup()
+    for (const query of ['where%5Bcategory%5D=x', 'sort=-updated_at', 'count=true', 'offset=501']) {
+      const path = `${PROJECTS}?${query}`
+      const refused = await request(app, path)
+      expect(refused.res.status, query).toBe(400)
+      expect(await stored(cache, path), query).toBeUndefined()
+      expect((await request(app, path)).cache, query).not.toBe('HIT')
+    }
   })
 
   it('purges the cached list and item when an entry is published', async () => {

@@ -302,7 +302,28 @@ describe('reindex, paths reconcile and cache purge', () => {
     ])
     expect(s.seen[0]?.url).toBe('/api/v1/system/reindex')
     expect(s.seen[0]?.headers.authorization).toBe('Bearer np_secret')
-    expect(r.stdout).toMatch(/Reindexed 107 entries/)
+    expect(r.stdout).toContain('Reindexed 107 entries. The search index is complete.\n')
+  })
+
+  it('counters recount loops the maintenance route until the cursor is null', async () => {
+    const p = await site()
+    const s = await fakeSite((_req, n) => [
+      200,
+      n < 3 ? { processed: 5, cursor: `pages:id${n}` } : { processed: 2, cursor: null },
+    ])
+    const r = await runCli(['counters', 'recount', '--url', s.url, '--collection', 'pages'], {
+      cwd: p.dir,
+      env: env(fakeWrangler(p.dir)),
+    })
+    expect(r.code).toBe(0)
+    expect(s.seen.map((x) => x.url)).toEqual(Array(3).fill('/api/v1/system/counters/recount'))
+    expect(s.seen.map((x) => JSON.parse(x.body))).toEqual([
+      { collection: 'pages' },
+      { collection: 'pages', cursor: 'pages:id1' },
+      { collection: 'pages', cursor: 'pages:id2' },
+    ])
+    expect(r.stdout).toContain('Recounted 12 entries.\n')
+    expect(r.stdout).not.toContain('search index')
   })
 
   it('handles a final empty batch after a page that ended at the limit', async () => {
@@ -392,6 +413,29 @@ describe('reindex, paths reconcile and cache purge', () => {
     expect(r.stderr).toMatch(/nilpress reindex --collection pages --cursor pages:p2/)
   })
 
+  it('prints a command that starts again when the reindex gives up on old rows', async () => {
+    const p = await site()
+    // The cursor of that call starts after old rows that are left: going on from it never ends.
+    const s = await fakeSite((_req, n) =>
+      n === 1
+        ? [200, { processed: 50, cursor: 'pages:~old:20:7' }]
+        : [409, { error: { code: 'conflict', message: 'still has rows of an older version' } }],
+    )
+    const run = (...args: string[]) =>
+      runCli(['reindex', '--url', s.url, ...args], { cwd: p.dir, env: env(fakeWrangler(p.dir)) })
+    const r = await run('--collection', 'pages')
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain('still has rows of an older version')
+    expect(r.stderr).toContain('Stop what keeps writing search rows of an older version')
+    expect(r.stderr).toContain(`\n  nilpress reindex --collection pages --url ${s.url}\n`)
+    expect(r.stderr).not.toContain('--cursor')
+    // Also when the run was given the cursor.
+    const resumed = await run('--cursor', 'pages:~old:20:7')
+    expect(resumed.code).toBe(1)
+    expect(resumed.stderr).toContain(`\n  nilpress reindex --url ${s.url}\n`)
+    expect(resumed.stderr).not.toContain('--cursor')
+  })
+
   it('reports an HTTP error with the permission hint', async () => {
     const p = await site()
     const s = await fakeSite(() => [403, { error: { code: 'forbidden' } }])
@@ -478,6 +522,7 @@ describe('dev', () => {
     const entry = await p.read('.nilpress/dev-worker.ts')
     expect(entry).toContain("cacheVersion: 'dev'")
     expect(entry).toContain('purgeClient: null')
+    expect(entry).toContain('dev: true')
     expect(entry).toContain('cache: noCache')
     expect(entry).toContain('match: async () => undefined')
     expect(entry).toContain('put: async () => {}')

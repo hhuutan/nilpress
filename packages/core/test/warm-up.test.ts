@@ -9,10 +9,12 @@ import { TokenStore } from '../src/auth/tokens'
 import { UserStore } from '../src/auth/users'
 import { defineCollection, defineConfig } from '../src/content/define'
 import { ConfigError, resolveConfig } from '../src/content/resolve'
+import type { EntryView } from '../src/content/types'
 import { images, text } from '../src/fields/builders'
 import { attachments, defineForm, phone } from '../src/forms/define'
 import { createApp, createWorker, warmUpOf } from '../src/index'
 import { definePlugin } from '../src/plugins/define'
+import { extendTheme } from '../src/site/extend-theme'
 import { allCacheTag } from '../src/site/purge'
 import type { Theme } from '../src/site/theme'
 import { benchMarker, ENDPOINT_CLASSES, type EndpointClassId } from '../src/system/contract'
@@ -432,6 +434,7 @@ describe('warm-up', () => {
       'cron.tick:uploads.sweep SCHEDULED * * * * * null',
       'cron.tick:uploads.sweep SCHEDULED * * * * * null',
       'cron.tick:audit.prune SCHEDULED * * * * * null',
+      'cron.tick:counters.recount SCHEDULED * * * * * null',
     ])
     // The first page was rendered, its second request served from the (stand-in) edge cache.
     expect(report?.steps.filter((s) => s.path === '/').map((s) => s.cache)).toEqual(['MISS', 'HIT'])
@@ -578,8 +581,11 @@ describe('warm-up', () => {
     expect(await bodyOf('/feed.xml')).toContain('<entry>')
     expect(await bodyOf('/projects/warm-up-1')).toContain('hreflang="vi"')
     expect(await bodyOf('/vi/du-an/warm-up-1')).toContain('hreflang="en"')
-    // The list shows both entries.
+    // The list shows both entries, and so does the API's list.
     expect((await bodyOf('/projects')).match(/<li>/g)).toHaveLength(2)
+    const api = JSON.parse(await bodyOf('/api/v1/collections/projects'))
+    expect(api.items).toHaveLength(2)
+    expect(api).toMatchObject({ hasNext: false, next: null })
     // The reindex reads the rows of the entries it indexes (named columns, by id).
     const reads = rows.mock.calls.flatMap(([sql], i) =>
       /^SELECT id, updated_at\b.* FROM c_projects WHERE id IN \(SELECT value FROM json_each\(\?\)\)$/.test(
@@ -605,6 +611,40 @@ describe('warm-up', () => {
     const put = warmCachePuts.filter((p) => p.path === '/projects').at(-1)
     expect(put).toBeDefined()
     expect((await (put as { res: Response }).res.text()).match(/<li>/g)).toHaveLength(2)
+  })
+
+  it('the warmed search reads its entries', async () => {
+    // With and without a fallback language, whose search has a read of its own.
+    for (const fallback of ['hide', 'default'] as const) {
+      const collections = (testConfig.collections ?? []).map((c) =>
+        c.name === 'projects' ? defineCollection('projects', { ...c, fallback }) : c,
+      )
+      const theme = extendTheme(testTheme, {
+        routes: {
+          search: {
+            path: '/search',
+            view: ({ data }) =>
+              `found ${(data.results as EntryView[]).map((e) => e.fields.title).join(', ')};`,
+          },
+        },
+      })
+      warmCachePuts.length = 0
+      const rows = vi.spyOn(WarmWorld.prototype, 'rows')
+      const report = await warmUpOf(createWorker({ ...input, collections, theme }, opts))
+      expect(report?.error).toBeUndefined()
+      const found = rows.mock.calls.flatMap(([sql], i) =>
+        / FROM found /.test(sql) ? [((rows.mock.results[i]?.value ?? []) as unknown[]).length] : [],
+      )
+      rows.mockRestore()
+      expect(found.length, fallback).toBeGreaterThan(0)
+      expect(
+        found.every((n) => n > 0),
+        fallback,
+      ).toBe(true)
+      // The page shows them: rows without their sort key would be read, then dropped.
+      const page = await warmCachePuts.find((p) => p.path === '/search')?.res.text()
+      expect(page, fallback).toContain('found Example 1, Example 2;')
+    }
   })
 
   it('the warm-up sends no fetch outside its stubs and writes nothing to real bindings', async () => {

@@ -64,25 +64,25 @@ sign-in, forms and the cron stop working, on every site of the account.
 
 D1 counts the rows a query **scans**, not the rows it returns: index entries, table rows, and the
 rows a sort or a count passes over. So the contract caps the rows each invocation reads, as
-`rowsReadMax` per endpoint class. Every list, count, search, sitemap and dashboard query reads in
-proportion to the page it returns or, at worst, a few rows per entry (a deep `offset`, a list
-route that counts its total, the admin's overview of drafts); none reads the entries once for
-each row it returns. The caps are measured on a reference site of 1,000 entries in two
-languages, with a third of headroom:
+`rowsReadMax` per endpoint class. Most queries read in proportion to the page they return, however
+large the site. The others read, at worst, a few rows per entry or up to about 20 per match: a
+signed-in search, a list that counts its total in one language, a filter that no index serves, the sitemap
+index. None reads the entries once for each row it returns. The caps are measured on a reference
+site of 1,000 entries in two languages, with a third of headroom:
 
 | Class | Typical | Cap (`rowsReadMax`) | Uncached renders a day at the cap |
 |---|---|---|---|
 | `page.item` | 70; about 250 for a worst-case item with a category, a 12-image gallery and 20 related entries | 350 | 14,280 |
-| `page.list` | 375 for page 2 at 36 entries a page | 500 | 10,000 |
-| `page.static` | under 10 for a page that lists nothing; 4,450 for the test theme's home, which lists the featured entries | 6,000 | 830 |
-| `page.search` | 630 for a word in a tenth of the entries | 850 | 5,880 |
+| `page.list` | 190 for page 2 at 36 entries a page, 470 for page 11, the last on Free (510 when every entry has a cover) | 500 | 10,000 |
+| `page.static` | under 10 for a page that lists nothing; 470 for the test theme's home, which lists the featured entries through an index | 6,000 | 830 |
+| `page.search` | 220 for any word, however many entries match; 490 in a language that falls back to the default one | 850 | 5,880 |
 | `crawl.sitemap` | 500 to 1,250 for a file of 250 URLs (the first to the fourth), 2,000 for the index | 2,700 | 1,850 |
 | `crawl.feed` | 160 | 250 | 20,000 |
-| `api.read` | 2,570 for a first page, 11,300 at offset 980 | 20,000 | 250 |
-| `admin.read` | 2,730 for a page of the editor's list, 14,840 at offset 980 | 20,000 | 250 |
-| `admin.dashboard` | 8,900 | 12,000 | 410 |
+| `api.read` | 560 for an anonymous first page of 20; for 100 entries at offset 500, the deepest an anonymous request may ask for, 4,020, 6,430 with a filter most entries pass, 9,130 in a language that falls back to the default one, and 10,650 for a search | 12,200 | 410 |
+| `admin.read` | 750 for a page of the editor's list, 5,220 for 100 entries by their ids in the draft version. Some signed-in lists are not held to the cap (below) | 7,000 | 710 |
+| `admin.dashboard` | 1,480 | 2,000 | 2,500 |
 | `export.page` | about 260, estimated (250 rows of the CSV export) | 1,000 | 5,000 |
-| `cron.tick` | 10 when idle, 4,000 for a full audit prune | 6,000 | |
+| `cron.tick` | 10 when idle, about 1,800 for a tick of the weekly counter recount (2,950 when every entry has a draft, and about 450 more for each language past two), 4,000 for a full audit prune | 6,000 | |
 
 A page reads in one D1 batch, and its related entries are read as related views, a few rows each
 (see [themes.md](themes.md#the-loader)): a typical item page reads about 70 rows, and the worst
@@ -96,9 +96,9 @@ rich-text HTML: about 10 rows an entry shown. Each entry a page reads brings the
 (`np_media_usage`), about 3 rows an entry; a summary on a list page or in search results brings
 only the media its own fields hold in the version and locale shown, about 1 row an item. The
 class's cap of 350 is that worst case plus a third (it was 200, set on a typical item). The
-other classes read a few hundred rows at most (`system.batch` about 500, `admin.save` about 10,
-`admin.publish` about 30), and `page.hit` and `media.serve` read none. What that means for a
-site:
+other classes read a few hundred rows at most (`system.batch` about 500, `admin.save` up to 80 and
+`admin.publish` up to 135 for an entry in five languages), and `page.hit` and `media.serve` read
+none. What that means for a site:
 
 - **The edge cache keeps ordinary page views inside the quota, not every request.** A cached
   page reads nothing; the quota bounds uncached renders: the first view of a page in each colo
@@ -106,24 +106,54 @@ site:
   admin.
 - **Anonymous requests can bypass the cache on purpose.** Each distinct query string is a
   distinct cache entry, so a client that varies it (an API `offset` or filter, a random search
-  term) makes every request an uncached read: `api.read` at `offset=980` reads about 11,300 rows,
-  a `page.search` about 2,000. A few hundred to a few thousand such requests spend the account's
-  5,000,000 rows of the day, and from then on every D1 query fails (error 7500) for **every site
-  on the account** until 00:00 UTC. Nilpress does not cap `offset` (that would break headless
-  pagination), so on a public site add a Cloudflare WAF **rate-limiting rule** for the search route
-  (the API is left out of the Free-zone rule because the admin uses it; see
+  term) makes every request an uncached read. Once such requests have spent the account's 5,000,000
+  rows of the day, every D1 query fails (error 7500) for **every site on the account** until 00:00
+  UTC. Nilpress bounds what one anonymous API list may read: it filters and sorts only through
+  indexes, searches newest or oldest first only, has no total, and skips at most 500 entries (a
+  client pages further with the cursor `next`; see [api.md](api.md#anonymous-requests)). One kind
+  of request is not bounded: a filtered list in a locale that few entries have reads in proportion
+  to the entries matching the filter. (A search can also cost more than below on a site with thousands
+  of entries on one instant; see [scaling.md](scaling.md#the-search-index).) So this many uncached requests of one kind spend
+  a day's rows (measured on local D1):
+
+  | Anonymous request | Rows at 1,000 entries | Requests a day | Rows at 10,000 entries | Requests a day |
+  |---|---|---|---|---|
+  | The worst bounded list: 100 entries at `offset=500`, found by a search for a word in every entry | 10,652 | 469 | the same | 469 |
+  | The same page of a list in a language that falls back to the default one | 9,132 | 547 | the same | 547 |
+  | The same page with a filter most entries pass | 6,425 | 778 | 6,425 | 778 |
+  | The same search, its first page of 20 | 785 | 6,369 | the same | 6,369 |
+  | A filter most entries pass, in a locale few entries have | 3,577 | 1,397 | 30,037 | 166 |
+
+  The search page of the site reads about 220 rows for any word. Until an upgraded site has run
+  `nilpress reindex` once, its searches read every match instead, as before the upgrade: at 10,000
+  entries, 50,000 rows a search page and up to 200,000 an API search for a word in every entry (see
+  [scaling.md](scaling.md#the-search-index)). The number of requests is not bounded, so on a public site add
+  a Cloudflare WAF **rate-limiting rule** for the search route (the API is left out of the Free-zone rule because the admin uses it; see
   [deployment.md](deployment.md#waf-rate-limits)).
 - **The cron reads about 15,000 rows a day** when idle (a tick a minute), more while it has
-  queued purges or audit rows to prune.
+  queued purges or audit rows to prune. The weekly counter recount of 10,000 entries
+  reads about 180,000 rows and writes about 760, in under 2 hours (see
+  [scaling.md](scaling.md#the-weekly-recount)).
 - **A list page does not count the list.** It reads its entries and one entry past them, which
   tells whether a next page exists (`data.hasNext`). A theme list route that sets `count: true`
   also counts every visible entry, for `data.total` and `data.pageCount`: about 2 rows an entry,
   so about 20,000 rows at 10,000 entries (see [themes.md](themes.md)).
-- **Deep list pages read in proportion to their offset.** An `offset` skips through the entries
-  before the page, about 3 rows each, in each statement of the read. Page 21 at 36 entries a page
-  reads about 2,400 rows, nearly five times the `page.list` cap, which is measured at page 2. A
-  crawler that walks a long list to its end spends the quota in proportion to the list's length.
-- **A save writes about 25 rows and a publish 50 to 65** (an entry in five languages), a form
+- **Deep list pages read in proportion to their offset.** A numbered page skips the entries before
+  it through the index of its sort, about one row each, or three in a language that falls back to
+  the default one. On Free the numbered pages stop at page 11, or 3 with a fallback, and a page past
+  that answers 404 without reading the list (see [Limits](#limits)). So a crawler that walks a long
+  list cannot go deeper. An API client pages with the cursor `next`, which skips nothing.
+- **Some signed-in lists read in proportion to the collection**, outside the caps, since only people
+  and tokens with access can send them. At 10,000 entries, 100 entries of a list in one language
+  read about 22,500 rows with its total (`count=false` leaves it out: about 2,450) and 28,400 at
+  offset 980. The admin list (`locale=*`) reads its totals from counters, but up to about 32,000
+  rows with a `where` or with two filters together, about 20,000 with `missingLocale` when few
+  entries miss the language, and about 91,000 for a search for a word in every entry. The counts
+  of a form's inbox (`/api/v1/forms/<form>/counts`) read one row a submission.
+- **A preview reads one entry**, and about 4 rows for each entry that has a draft, to find it by its
+  slug: about 300 in all with 40 drafts (299 for an entry without a draft, 317 for one with a
+  draft). That grows with the drafts, not with the entries.
+- **A save writes about 20 to 30 rows and a publish 65 to 75** (an entry in five languages), a form
   submission or a sign-in a few: the 100,000 rows written allow a few thousand edits a day.
 
 `nilpress bench --suite free` prints the rows each class read and the total of the run against
@@ -493,7 +523,7 @@ rulings of 2026-11-30:
 | `relationsPerPage` | 20 | related entries rendered on a page |
 | `searchResults` | 30 | results of the search page |
 | `sitemapChunk` | 250 | URLs in one sitemap file |
-| `maintenanceBatch` | 5 | entries per `reindex` or `paths reconcile` call |
+| `maintenanceBatch` | 5 | entries per `reindex`, `paths reconcile` or `counters recount` call |
 | `maintenanceBytes` | 20,000 | bytes of search text per maintenance call |
 | `csvChunkRows` | 250 | rows per request of the form CSV export |
 | `richTextBytes` | 4,096 | one rich text value, in one language |
@@ -501,6 +531,26 @@ rulings of 2026-11-30:
 | `deliveriesPerTick` | 5 | hook deliveries per cron tick |
 | `auditPruneBatch` | 1,000 | audit rows deleted per call |
 | `cleanupBatch` | 1,000 | expired rows deleted per table per call |
+| `FREE_LIST_MAX_PAGE` | 11 | the highest numbered page of a theme list route |
+| `FREE_FALLBACK_LIST_MAX_PAGE` | 3 | the same, in a locale that falls back to the default one |
+
+The two page caps are fixed, not `limits` keys, and apply on Free only. A list page selects its
+page through an index before it reads any row, and a deeper page reads more rows for each entry
+it skips. Each cap is the deepest page within `page.list`'s cap of 500 rows, at 36 entries a
+page, measured at 10,000 entries on local D1:
+
+- `FREE_LIST_MAX_PAGE` applies to a list of the entries that have the page's locale: any list in
+  the default locale, and any list of a collection without `fallback: 'default'`. A deeper page
+  reads one more row for each entry it skips: page 1 reads 112 rows, page 2 148 and page 11 472
+  (the same at 1,000 entries).
+- `FREE_FALLBACK_LIST_MAX_PAGE` applies to a list in another locale of a collection with
+  `fallback: 'default'`. That list shows every entry and checks each entry it skips for a row in
+  the locale or the default one, so a deeper page reads three more rows for each entry it skips:
+  page 1 reads 150 rows, page 2 295, page 3 403 and page 4 511.
+
+A page past its cap answers 404 without reading the list, and the page at the cap has no next
+page (`data.hasNext` is `false`, and `data.pageCount` goes no higher). Link deep archives by
+category or date instead, or run on the paid platform, where numbered pages have no cap.
 
 `richTextBytes` is 4,096 on Free because none of the larger candidates the limit sweep of 2026-11-30 tried kept the
 rich text pages within the margin. A site with longer text moves it to a second field, or to the

@@ -46,17 +46,24 @@ function permissionRewrite(from: string, to: string): string[] {
  * placed before its `DROP`/`RENAME` statements:
  * - always one queued purge of `<host>:all` (a separate statement, first);
  * - a removed collection: redirects to its paths and the paths themselves become 410s, its
- *   path and media-usage rows go (role permissions and audit rows stay; doctor lists them);
- * - a renamed collection: its path and media-usage rows follow it, then its permissions;
+ *   path, media-usage and counter rows go (role permissions and audit rows stay; doctor lists
+ *   them);
+ * - a renamed collection: its path, media-usage and counter rows follow it, then its
+ *   permissions;
  * - a renamed form: its `forms.<name>.` permissions.
+ *
+ * `counters: false` leaves the counter rows out: these statements run before the migration's
+ * `CREATE TABLE`s, so in the migration that creates `np_counters` it does not exist yet (and is
+ * then filled under the new names).
  */
 export function cleanupStatements(
   kind: 'removed' | 'renamed',
   target: CleanupTarget,
-  opts: { host: string; now: string },
+  opts: { host: string; now: string; counters?: boolean },
 ): string[] {
   const out = [purgeAllStatement(opts.host, opts.now)]
   const name = sqlString(target.name)
+  const counters = opts.counters !== false
   if (kind === 'removed') {
     if (target.type === 'collection') {
       const paths = `SELECT path FROM np_entry_paths WHERE collection = ${name}`
@@ -66,6 +73,12 @@ export function cleanupStatements(
         `DELETE FROM np_entry_paths WHERE collection = ${name}`,
         `DELETE FROM np_media_usage WHERE collection = ${name}`,
       )
+      if (counters) {
+        out.push(
+          `DELETE FROM np_counters WHERE collection = ${name}`,
+          `DELETE FROM np_counter_recounts WHERE collection = ${name}`,
+        )
+      }
     }
     return out
   }
@@ -75,6 +88,13 @@ export function cleanupStatements(
     out.push(
       `UPDATE np_entry_paths SET collection = ${sqlString(to)} WHERE collection = ${name}`,
       `UPDATE np_media_usage SET collection = ${sqlString(to)} WHERE collection = ${name}`,
+      ...(counters
+        ? [
+            // A recount in progress goes on under the new name, with its `~<key>` rows.
+            `UPDATE np_counters SET collection = ${sqlString(to)} WHERE collection = ${name}`,
+            `UPDATE np_counter_recounts SET collection = ${sqlString(to)} WHERE collection = ${name}`,
+          ]
+        : []),
       ...permissionRewrite(`${target.name}.`, `${to}.`),
     )
   } else {

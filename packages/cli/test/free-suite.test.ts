@@ -2,10 +2,14 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { VERSION } from '@nilpress/core'
+import { FREE_LIST_MAX_PAGE, VERSION } from '@nilpress/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Io } from '../src/cli.ts'
-import { FormLimiter } from '../src/free-suite.ts'
+import {
+  FormLimiter,
+  listPageCount,
+  FREE_LIST_MAX_PAGE as SUITE_LIST_MAX_PAGE,
+} from '../src/free-suite.ts'
 import { FIXTURES, fakeWrangler, makeProject, runCli, type TempProject } from './helpers/project.ts'
 
 const projects: TempProject[] = []
@@ -701,6 +705,16 @@ describe('bench --suite free', () => {
     expect(sent('form.ticket') + sent('form.put') + sent('form.submit')).toBe(9)
     // Deferred sends are not warnings.
     expect(r.stdout).not.toMatch(/Warnings:/)
+  })
+
+  it('list pages are clamped to the Free page cap', () => {
+    expect(SUITE_LIST_MAX_PAGE).toBe(FREE_LIST_MAX_PAGE)
+    // A list with more pages than the cap shows them only up to the cap on Free.
+    expect(listPageCount(100 * 36, 36, 'free')).toBe(FREE_LIST_MAX_PAGE)
+    expect(listPageCount(100 * 36, 36, 'paid')).toBe(100)
+    expect(listPageCount(2 * 36, 36, 'free')).toBe(2)
+    expect(listPageCount(2 * 36 + 1, 36, 'free')).toBe(3)
+    expect(listPageCount(0, 36, 'free')).toBe(1)
   })
 
   describe('FormLimiter', () => {

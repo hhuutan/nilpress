@@ -61,6 +61,7 @@ export default defineConfig({
         gallery: images({ max: 12, label: { en: 'Gallery', vi: 'Thư viện ảnh' } }),
         category: relation('categories', { label: { en: 'Category', vi: 'Danh mục' } }),
         featured: boolean({
+          filterable: true,
           label: { en: 'Featured on the home page', vi: 'Nổi bật trên trang chủ' },
         }),
         related: relation('projects', {

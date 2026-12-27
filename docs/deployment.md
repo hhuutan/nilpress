@@ -139,6 +139,8 @@ to the remote database (then to `DB_AUX`), and runs `wrangler deploy`. For each 
 it prints the **Time Travel bookmark** and the command that restores it, then asks to confirm
 (`--yes` skips the question). Migrations run **before** the new Worker is uploaded, so the old
 Worker briefly runs against the new schema; write migrations that way (add before you remove).
+Nobody should edit in that moment when a release adds counters or copied columns: see
+[scaling.md](scaling.md#upgrading-to-row-scaling-indexes).
 Migrations that can drop or move data are preceded by a backup in `backups/` (`--skip-backup`
 skips it).
 
@@ -154,8 +156,8 @@ npx nilpress user create --email you@example.com --role owner --remote
 
 Sign in at `https://www.example.com/admin/`, register a passkey for the owner (recommended), and
 create an API token with `settings.manage` for `NILPRESS_TOKEN` (used by `nilpress reindex`,
-`paths reconcile` and `cache purge`; `bench` also needs update rights on the measured
-collection).
+`paths reconcile`, `counters recount` and `cache purge`; `bench` also needs update rights on the
+measured collection).
 
 ## Staging and preview deployments
 
@@ -213,10 +215,28 @@ npx nilpress restore backups/my-site-aux-20261128-090000.sql --remote
 A backup is restored into an **empty** database, the one whose binding it names (`--db main|aux`
 overrides the choice). To replace a non-empty one, `--force` drops the Nilpress tables first and
 asks for the database name (`--confirm-db <name>` answers it without a terminal). For `DB`, the
-command then runs `nilpress reindex` and `nilpress cache purge` when `NILPRESS_TOKEN` and a site
-URL are available, and prints them otherwise. **A restore is not atomic**: it runs the file with
+command then runs `nilpress reindex`, `nilpress counters recount` and `nilpress cache purge` when
+`NILPRESS_TOKEN` and a site URL are available, and prints them otherwise. **A restore is not atomic**: it runs the file with
 `wrangler d1 execute`. On `--remote` it prints a Time Travel bookmark first: if the restore fails
 half-way, use that bookmark to put the database back.
+
+**A backup taken before an upgrade** brings back the schema of its day, with its list of applied
+migrations, and the deployed Worker may need a newer one. A backup from before the release that added
+the counters has no `np_counters` table, so creating or publishing an entry fails, and so do most
+saves, until the migrations are applied:
+
+```sh
+npx nilpress restore backups/my-site-db-20261128-090000.sql --remote
+npx nilpress migrate apply --remote
+npx nilpress reindex
+npx nilpress counters recount
+npx nilpress cache purge
+```
+
+`migrate apply` applies what the restored database does not list as applied. `restore` itself does
+not: it prints a reminder, then goes on. So with `NILPRESS_TOKEN` set, it reindexes such a backup,
+then stops at the recount with an error and exit code 1. The backup is restored all the same: go on
+with `migrate apply`, and run the last three commands after it. Tell editors to stop until then.
 
 ## Upgrading a pre-release database
 
@@ -288,8 +308,8 @@ restricted to `GET` and to requests without the session cookie (below), or leave
 |---|---|---|
 | `/forms/*` (POST) | One submission can be up to 25 MB; a burst can exhaust the Worker isolate's 128 MB of memory. | 5 requests per minute per IP |
 | `/api/v1/auth/*` | Sign-in and passkey endpoints. | 20 per minute per IP |
-| `/search` | An uncached query reads D1 (about 630 rows on the reference site). | 30 per minute per IP |
-| `/api/v1/collections/*` (GET, and no `__Host-np_session` cookie) | Each new `offset` or query string is a cache miss that reads D1 (about 11,300 rows at offset 980 on the reference site). Restrict the rule to `GET` and to requests without the admin's session cookie (`not http.cookie contains "__Host-np_session"`), or it counts the admin's own requests and blocks editors. | 60 per minute per IP |
+| `/search` | An uncached query reads D1 (about 220 rows on the reference site for any word, once the [search index](scaling.md#the-search-index) is in date order). | 30 per minute per IP |
+| `/api/v1/collections/*` (GET, and no `__Host-np_session` cookie) | Each new `offset` or query string is a cache miss that reads D1 (about 560 rows for a first page of 20 and 4,000 for 100 entries at offset 500, the deepest an anonymous request may ask for, on the reference site; up to 10,700 for a search once the [search index](scaling.md#the-search-index) is in date order, and more on a site with thousands of entries on one instant). Restrict the rule to `GET` and to requests without the admin's session cookie (`not http.cookie contains "__Host-np_session"`), or it counts the admin's own requests and blocks editors. | 60 per minute per IP |
 
 The numbers are examples to tune. The periods, counting options and the number of rules depend on
 your zone plan: see Cloudflare's current limits for rate limiting rules.

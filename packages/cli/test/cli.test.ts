@@ -10,6 +10,7 @@ const COMMANDS = [
   'user set-password',
   'reindex',
   'paths reconcile',
+  'counters recount',
   'cache purge',
   'backup',
   'restore',

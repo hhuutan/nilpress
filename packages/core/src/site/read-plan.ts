@@ -23,7 +23,7 @@ import { type RedirectLookup, redirectLookupStatement, redirectOf } from './redi
 import { MIN_QUERY_LENGTH } from './render'
 import type { RouteMatch } from './router'
 import { SITE_SINGLETON } from './settings'
-import { listPageQuery, type RenderContext, type ThemeRoute } from './theme'
+import { listPageQuery, maxPageIn, pastMaxPage, type RenderContext, type ThemeRoute } from './theme'
 import { THEME_SINGLETON_NAME } from './theme-options'
 
 type Version = 'live' | 'draft'
@@ -120,14 +120,21 @@ export interface LoadedList {
 
 /**
  * The repository query of a loader's list `query`, in `locale` unless it names another one. A
- * list without its total (`count: false`) reads one entry past the page for `hasNext`.
+ * list without its total (`count: false`) reads one entry past the page for `hasNext`. A search
+ * keeps every match it finds where it is cut (`ListQuery.search`): a page has no cursor.
  */
 export function loaderListQuery(
   query: LoaderListQuery,
   locale: string,
   version: Version,
 ): ListQuery {
-  return { ...query, locale: query.locale ?? locale, version, peek: query.count === false }
+  return {
+    ...query,
+    locale: query.locale ?? locale,
+    version,
+    peek: query.count === false,
+    ...(query.q === undefined ? {} : { search: 'page' as const }),
+  }
 }
 
 /** The key of a view read: collection, version, locale and the id or slug. */
@@ -327,8 +334,11 @@ export function planPageReads(input: {
     item = { collection: route.collection, ref: { slug: match.params.slug ?? '' } }
   } else if (route.kind === 'list' && route.collection !== null) {
     const list = precomputed.lists[route.key]
-    if (list !== undefined) {
-      const page = Number(query.page ?? 1)
+    const page = Number(query.page ?? 1)
+    // A page past the highest numbered page of the list in this locale is a 404: nothing of
+    // the list to read.
+    const maxPage = list === undefined ? null : maxPageIn(list, locale, config.locales.default)
+    if (list !== undefined && !pastMaxPage(maxPage, page)) {
       specs.push({
         kind: 'list',
         collection: route.collection,

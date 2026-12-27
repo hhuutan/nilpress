@@ -5,7 +5,12 @@ import { deployCommand } from './deploy.ts'
 import { devCommand } from './dev.ts'
 import { doctorCommand } from './doctor.ts'
 import { configProblems, ProjectError, UsageError } from './errors.ts'
-import { cachePurgeCommand, reconcileCommand, reindexCommand } from './maintenance.ts'
+import {
+  cachePurgeCommand,
+  reconcileCommand,
+  recountCommand,
+  reindexCommand,
+} from './maintenance.ts'
 import { migrateApplyCommand, migrateGenerateCommand } from './migrate.ts'
 import { PromptError, type PromptInput } from './prompt.ts'
 import { THEME_EJECT_USAGE, themeEjectCommand } from './theme.ts'
@@ -168,6 +173,12 @@ export const COMMANDS: Command[] = [
     run: reconcileCommand,
   },
   {
+    name: 'counters recount',
+    summary: "Count every collection's entries into its counters again",
+    usage: `${MAINTENANCE_USAGE}\n\nThe cron does this every week. Editors can go on working while it runs.`,
+    run: recountCommand,
+  },
+  {
     name: 'cache purge',
     summary: 'Purge the whole site from the CDN cache',
     usage:
@@ -200,8 +211,9 @@ export const COMMANDS: Command[] = [
     usage: [
       'nilpress restore <file> runs a backup file with wrangler d1 execute --file, into an empty',
       'database: the one whose binding (DB or DB_AUX) the backup names. Then, for DB, with',
-      'NILPRESS_TOKEN and a site URL, runs nilpress reindex and nilpress cache purge; otherwise',
-      'it prints both commands (search stays empty and the cache old until they have run).',
+      'NILPRESS_TOKEN and a site URL, runs nilpress reindex, nilpress counters recount and',
+      'nilpress cache purge; otherwise it prints the three commands (search stays empty and the',
+      'cache old until they have run).',
       '',
       'Options:',
       '  --local | --remote  The local database (default) or the production database (prints the',
@@ -211,7 +223,7 @@ export const COMMANDS: Command[] = [
       '  --force             Drop the Nilpress tables of a non-empty database first; asks for the',
       '                      database name',
       '  --confirm-db <name> The database name, for --force without a terminal',
-      '  --url <origin>      The site to reindex and purge (default site.url with --remote)',
+      '  --url <origin>      The site to reindex, recount and purge (default site.url with --remote)',
     ].join('\n'),
     run: restoreBackupCommand,
   },

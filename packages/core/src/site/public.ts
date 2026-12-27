@@ -48,6 +48,8 @@ export interface PublicHandlerOptions {
   assetManifest?: Record<string, string> | undefined
   /** The purge client of a request's bindings; without one, pages get the short TTL. */
   purgeClientFor: (env: NilpressEnv) => PurgeClient | null
+  /** Development mode: the page's loader warns about theme reads that may scan. */
+  dev?: boolean | undefined
 }
 
 type PublicContext = Context<NilpressAppEnv>
@@ -257,7 +259,9 @@ export function publicHandler(
     read: { preview: boolean; params: KeptParams } | { preview: false; redirectPath: string },
   ): Promise<{ loader: DataLoader; ctx: RenderContext; redirect: RedirectLookup | null }> {
     const draftFor = draftsFor(c, read.preview)
-    const loader = new DataLoader(c.get('repo'), config, draftFor, siteHost, match.locale)
+    const loader = new DataLoader(c.get('repo'), config, draftFor, siteHost, match.locale, {
+      dev: opts.dev,
+    })
     const params = 'params' in read ? read.params : undefined
     const context = () =>
       createRenderContext({

@@ -176,20 +176,84 @@ const THEME_NAME = /^[a-z][a-z0-9-]{0,40}$/
 export const DEFAULT_PER_PAGE = 20
 const MAX_PER_PAGE = 100
 
+/**
+ * The highest numbered page a theme list route shows on Workers Free, in a list of the entries
+ * that have a row in its locale: the default locale's list, or any locale's list of a collection
+ * that does not fall back to the default locale. A page past it answers 404 without reading the
+ * list, and the page at it has no next page. Such a list selects its page through an index of
+ * its sort, so a skipped entry costs about one row.
+ *
+ * Review note (2026-12-05): set by the rule `max(1, 2 + floor((500 - P2) / (listPageSize × s)))`,
+ * the deepest page whose rows stay within page.list's `rowsReadMax` of 500: from page 2, the
+ * first page that skips entries, each page further reads s rows for each of the `listPageSize`
+ * entries it skips more. Measured at 10,000 entries on local D1 (the same at 1,000), with the
+ * page read through an index of its sort column and the id: P2 = 148 rows for page 2 at
+ * `listPageSize` (36) entries, and s = 1 row read per skipped entry. 2 + floor(352 / 36) = 11;
+ * page 11 reads 472 rows. The rule assumes k = 1: a theme list selects its page in one
+ * statement (its entries' locale rows and media come with it), as measured. A list that
+ * selected its page in k statements would skip the entries k times, and the cap would shrink.
+ */
+export const FREE_LIST_MAX_PAGE = 11
+
+/**
+ * The highest numbered page a theme list route shows on Workers Free in a locale other than the
+ * default one, for a collection with `fallback: 'default'`. Such a list shows every entry, in
+ * the locale or in the default one, and for each entry it skips checks for a row in either:
+ * about three rows a skipped entry instead of one, so its cap is lower.
+ *
+ * Review note (2026-12-05): set by the rule of `FREE_LIST_MAX_PAGE`,
+ * `max(1, 2 + floor((500 - P2) / (listPageSize × s)))`, from a measurement at 10,000 entries on
+ * local D1 of a `vi` list of 36 entries a page falling back to `en`: pages 1 to 4 read 150, 295,
+ * 403 and 511 rows, so P2 = 295 and s = 3 rows read per skipped entry (pages 2 to 4), with k = 1
+ * as there. 2 + floor(205 / 108) = 3. Page 2 reads 37 rows more than page 1 and its skipped
+ * entries, which is why the rule starts from page 2: from page 1, it would allow page 4.
+ */
+export const FREE_FALLBACK_LIST_MAX_PAGE = 3
+
 /** The items a list route shows per page: its `perPage`, or the default within the platform's limit. */
 export const perPageOf = (route: { perPage?: number | undefined }, listPageSize: number): number =>
   route.perPage ?? Math.min(DEFAULT_PER_PAGE, listPageSize)
 
-/** How a list route reads its pages: entries per page, and whether it counts every entry. */
+/**
+ * How a list route reads its pages: entries per page, whether it counts every entry, and its
+ * highest numbered page (`null` for no cap): `maxPage` in the default locale, `fallbackMaxPage`
+ * in the other locales (`maxPageIn`). On Workers Free they are `FREE_LIST_MAX_PAGE`, and
+ * `FREE_FALLBACK_LIST_MAX_PAGE` in the other locales of a collection that falls back to the
+ * default locale.
+ */
 export interface ListRoute {
   perPage: number
   count: boolean
+  maxPage: number | null
+  fallbackMaxPage: number | null
 }
 
-export const listRouteOf = (route: ThemeRoute, listPageSize: number): ListRoute => ({
-  perPage: perPageOf(route, listPageSize),
-  count: route.count === true,
-})
+/**
+ * `fallback`: the route's collection shows an entry in the default locale where it has no row in
+ * the requested one (`fallback: 'default'`, with localized fields).
+ */
+export const listRouteOf = (
+  route: ThemeRoute,
+  listPageSize: number,
+  platform: 'free' | 'paid',
+  fallback: boolean,
+): ListRoute => {
+  const free = platform === 'free'
+  return {
+    perPage: perPageOf(route, listPageSize),
+    count: route.count === true,
+    maxPage: free ? FREE_LIST_MAX_PAGE : null,
+    fallbackMaxPage: !free ? null : fallback ? FREE_FALLBACK_LIST_MAX_PAGE : FREE_LIST_MAX_PAGE,
+  }
+}
+
+/** The highest numbered page of `list` in `locale` (`null` for no cap). */
+export const maxPageIn = (list: ListRoute, locale: string, defaultLocale: string): number | null =>
+  locale === defaultLocale ? list.maxPage : list.fallbackMaxPage
+
+/** Whether `page` is past `maxPage` (never when it is `null`). */
+export const pastMaxPage = (maxPage: number | null, page: number): boolean =>
+  maxPage !== null && page > maxPage
 
 /** The loader query of page `page` (from 1) of a list route, in `locale`. */
 export function listPageQuery(list: ListRoute, locale: string, page: number): LoaderListQuery {

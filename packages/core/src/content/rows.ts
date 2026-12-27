@@ -1,6 +1,7 @@
 import type { FieldDef } from '../fields/types'
 import { richTextToHtml } from '../richtext/render'
 import type { RichTextDoc } from '../richtext/types'
+import { hasLocaleSortCopies, LOCALE_SORT_COPIES } from '../schema/model'
 import type { PathRow } from '../site/paths'
 import type { ResolvedCollection } from './resolve'
 import type { EntryDocument, LocaleDates, LocaleStatus } from './types'
@@ -48,6 +49,33 @@ export function pickFields(
 export function liveOnly(state: EntryState): EntryState {
   return { ...state, draftMain: null, draftLocales: {}, draftRelations: {} }
 }
+
+/**
+ * The sort columns of the live main row `main` as its live locale rows copy them
+ * (`LOCALE_SORT_COPIES`): every write of a live locale row sets them in the same batch. `null`
+ * values without a main row.
+ */
+function localeSortCopies(main: Row | null): Record<string, DbValue> {
+  const out: Record<string, DbValue> = {}
+  for (const [column, copy] of Object.entries(LOCALE_SORT_COPIES)) {
+    out[copy] = (main?.[column] ?? null) as DbValue
+  }
+  return out
+}
+
+/**
+ * The copied sort columns of a live locale row of `col` (`localeSortCopies` of the live main row
+ * `main`), or none when its live locale table has no copies.
+ */
+export function liveLocaleCopies(
+  col: ResolvedCollection,
+  main: Row | null,
+): Record<string, DbValue> {
+  return hasLocaleSortCopies(col) ? localeSortCopies(main) : {}
+}
+
+/** The copy columns, which only the live locale table has: left out of a row copied elsewhere. */
+export const LOCALE_SORT_COPY_COLUMNS: readonly string[] = Object.values(LOCALE_SORT_COPIES)
 
 /** Column/value pairs for one field. richText splits into `<f>` (doc JSON) and `<f>__html`. */
 export function encodeField(name: string, def: FieldDef, value: unknown): [string, DbValue][] {

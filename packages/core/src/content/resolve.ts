@@ -49,6 +49,8 @@ export interface ResolvedCollection {
     relations: Record<string, { live: string; draft: string }>
   }
   sharedFields: string[]
+  /** Shared fields marked `filterable`, in field order. */
+  filterableFields: string[]
   localizedFields: string[]
   searchableFields: string[]
   slugField: string | null
@@ -112,6 +114,18 @@ export const RESERVED_FIELDS = new Set([
   'rowid',
 ])
 const ACTIONS: AccessAction[] = ['read', 'create', 'update', 'delete', 'publish']
+/** Shared field kinds stored as plain scalar columns: usable in `where`, `sort` and `filterable`. */
+export const SCALAR_KINDS = new Set([
+  'text',
+  'number',
+  'boolean',
+  'select',
+  'slug',
+  'date',
+  'datetime',
+  'relation',
+])
+
 const SEARCHABLE_KINDS = new Set(['text', 'textarea', 'richText'])
 
 export function resolveConfig(input: NilpressConfigInput): ResolvedConfig {
@@ -440,10 +454,11 @@ function resolveOne(
   const shared: string[] = []
   const localized: string[] = []
   const searchable: string[] = []
+  const filterable: string[] = []
   const relations: Record<string, { live: string; draft: string }> = {}
   const t = name.replace(/-/g, '_')
 
-  checkFields(def.fields, name, [], byName, problems)
+  checkFields(def.fields, name, [], byName, problems, def.singleton)
   if (def.schema !== undefined) checkSchema(def.schema, def.fields, name, problems)
 
   for (const [fname, f] of Object.entries(def.fields)) {
@@ -455,6 +470,7 @@ function resolveOne(
     if (f.localized) localized.push(fname)
     else shared.push(fname)
     if (f.searchable && SEARCHABLE_KINDS.has(f.kind)) searchable.push(fname)
+    if (f.filterable && !f.localized && SCALAR_KINDS.has(f.kind)) filterable.push(fname)
   }
 
   const entries = Object.entries(def.fields)
@@ -482,6 +498,7 @@ function resolveOne(
       relations,
     },
     sharedFields: shared,
+    filterableFields: filterable,
     localizedFields: localized,
     searchableFields: searchable,
     slugField,
@@ -516,6 +533,7 @@ function checkFields(
   parents: string[],
   byName: Map<string, CollectionDef>,
   problems: string[],
+  singleton: boolean,
 ): void {
   const nested = parents.length > 0
   for (const [fname, f] of Object.entries(fields)) {
@@ -538,6 +556,20 @@ function checkFields(
         problems.push(`${path}: searchable is not supported on ${f.kind} fields`)
       } else if (nested) {
         problems.push(`${path}: searchable fields are not allowed inside a group`)
+      }
+    }
+    if (f.filterable) {
+      if (singleton) {
+        problems.push(`${path}: filterable does not apply to a singleton`)
+      } else if (
+        nested ||
+        f.localized ||
+        !SCALAR_KINDS.has(f.kind) ||
+        (f.kind === 'relation' && f.many)
+      ) {
+        problems.push(
+          `${path}: filterable is only supported on shared text, number, boolean, select, slug, date, datetime and single relation fields`,
+        )
       }
     }
     switch (f.kind) {
@@ -563,7 +595,7 @@ function checkFields(
         break
       }
       case 'group':
-        checkFields(f.fields, coll, [...parents, fname], byName, problems)
+        checkFields(f.fields, coll, [...parents, fname], byName, problems, singleton)
         break
       case 'richText':
         // Groups are stored as JSON, so a nested value's `html` would not be regenerated on save.

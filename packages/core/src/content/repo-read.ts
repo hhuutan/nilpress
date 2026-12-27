@@ -1,8 +1,19 @@
 import type { FieldDef } from '../fields/types'
 import { MEDIA_RECORD_COLUMNS } from '../media/store'
+import { hasLocaleSortCopies, LOCALE_SORT_COPIES } from '../schema/model'
 import { ident } from '../util/ident'
-import { ftsQuery } from './fts'
-import type { ResolvedCollection } from './resolve'
+import { type Cursor, decodeCursor, encodeCursor } from './cursor'
+import {
+  ftsCreatedAtSql,
+  ftsGaps,
+  ftsQuery,
+  ftsRanges,
+  ftsTimeSql,
+  LEFTOVER_ROWIDS,
+  OLD_ROWID_MAX,
+} from './fts'
+import { DEFAULT_SORT } from './indexed'
+import { type ResolvedCollection, SCALAR_KINDS } from './resolve'
 import { type DbValue, decodeField, type Row } from './rows'
 import { MAX_COMPOUND_TERMS } from './sql'
 import { type EntryView, type ListQuery, RepoError } from './types'
@@ -19,19 +30,7 @@ export type ViewRef = { id: string } | { slug: string }
 
 const DEFAULT_LIMIT = 20
 export const MAX_LIMIT = 100
-const DEFAULT_SORT = '-created_at'
 const SORTABLE_COLUMNS = ['created_at', 'updated_at', 'published_at']
-/** Shared field kinds stored as plain scalar columns: usable in `where` and `sort`. */
-const SCALAR_KINDS = new Set([
-  'text',
-  'number',
-  'boolean',
-  'select',
-  'slug',
-  'date',
-  'datetime',
-  'relation',
-])
 
 /**
  * The rows one version shows, as two CTEs: `m` (main rows, with the live `published_at` and a
@@ -39,7 +38,20 @@ const SCALAR_KINDS = new Set([
  */
 interface Sources {
   cte: string
+  /** The parameters `cte` binds, before those of any statement built on it. */
+  params: DbValue[]
   drafted: boolean
+}
+
+/**
+ * The entries a draft read is about: a SELECT of their ids, as one column. The draft overlay is
+ * then built over them alone (`sources`).
+ */
+interface EntryPick {
+  sql: string
+  params: DbValue[]
+  /** Run the SELECT once a statement, not once for each table of the overlay (a slug lookup). */
+  once?: true
 }
 
 /** A filter being built: SQL conditions joined with AND, and their bound parameters. */
@@ -71,32 +83,43 @@ function columnsOf(col: ResolvedCollection, names: string[], html = true): strin
   )
 }
 
+/** Whether `version` of `col` overlays draft rows on live ones. */
+const overlaid = (col: ResolvedCollection, version: Version): boolean =>
+  version === 'draft' && col.tables.draftMain !== null && col.tables.draftLocales !== null
+
 /**
  * The CTEs of `version`, with the columns of every field, or only of the fields `kept` names
  * (and the columns every row has); without `html`, a rich-text field's document only.
+ *
+ * With `pick`, the draft version holds the rows of those entries only. A read of a few entries
+ * needs it: SQLite builds a compound `m` or `lc` whole, over every entry of the collection, for a
+ * statement that uses it twice (the entry, then its locale rows), whatever condition the
+ * statement puts on it. The live version needs none: its `m` and `lc` are plain tables to SQLite.
  */
 function sources(
   col: ResolvedCollection,
   version: Version,
   kept?: ReadonlySet<string>,
   html = true,
+  pick?: EntryPick,
 ): Sources {
   const t = col.tables
-  const pick = (names: string[]) => (kept === undefined ? names : names.filter((n) => kept.has(n)))
+  const only = (names: string[]) => (kept === undefined ? names : names.filter((n) => kept.has(n)))
   const main = ['id', 'created_at', 'updated_at', 'created_by', 'updated_by']
-  main.push(...columnsOf(col, pick(col.sharedFields), html))
+  main.push(...columnsOf(col, only(col.sharedFields), html))
   const loc = [
     'entry_id',
     'locale',
     'updated_at',
-    ...columnsOf(col, pick(col.localizedFields), html),
+    ...columnsOf(col, only(col.localizedFields), html),
   ]
   const cols = (names: string[], alias: string) =>
     names.map((c) => `${alias}.${ident(c)}`).join(', ')
 
-  if (version === 'live' || t.draftMain === null || t.draftLocales === null) {
+  if (!overlaid(col, version)) {
     return {
       drafted: false,
+      params: [],
       cte:
         `WITH m AS (SELECT ${cols(main, 'l')}, l.published_at, 0 AS _draft FROM ${t.main} l), ` +
         `lc AS (SELECT ${cols(loc, 'l')}, 0 AS _draft FROM ${t.locales} l)`,
@@ -104,16 +127,21 @@ function sources(
   }
   const dm = t.draftMain
   const dl = t.draftLocales
+  const picked = (id: string) => `${id} IN (SELECT id FROM pick)`
+  const where = (id: string) => (pick === undefined ? '' : ` WHERE ${picked(id)}`)
+  const and = (id: string) => (pick === undefined ? '' : ` AND ${picked(id)}`)
   return {
     drafted: true,
+    params: pick?.params ?? [],
     cte:
-      `WITH m AS (SELECT ${cols(main, 'd')}, l.published_at, 1 AS _draft FROM ${dm} d ` +
-      `LEFT JOIN ${t.main} l ON l.id = d.id ` +
+      `WITH ${pick === undefined ? '' : `pick(id) AS ${pick.once ? 'MATERIALIZED ' : ''}(${pick.sql}), `}` +
+      `m AS (SELECT ${cols(main, 'd')}, l.published_at, 1 AS _draft FROM ${dm} d ` +
+      `LEFT JOIN ${t.main} l ON l.id = d.id${where('d.id')} ` +
       `UNION ALL SELECT ${cols(main, 'l')}, l.published_at, 0 FROM ${t.main} l ` +
-      `WHERE NOT EXISTS (SELECT 1 FROM ${dm} d WHERE d.id = l.id)), ` +
-      `lc AS (SELECT ${cols(loc, 'd')}, 1 AS _draft FROM ${dl} d ` +
+      `WHERE NOT EXISTS (SELECT 1 FROM ${dm} d WHERE d.id = l.id)${and('l.id')}), ` +
+      `lc AS (SELECT ${cols(loc, 'd')}, 1 AS _draft FROM ${dl} d${where('d.entry_id')} ` +
       `UNION ALL SELECT ${cols(loc, 'l')}, 0 FROM ${t.locales} l WHERE NOT EXISTS ` +
-      `(SELECT 1 FROM ${dl} d WHERE d.entry_id = l.entry_id AND d.locale = l.locale))`,
+      `(SELECT 1 FROM ${dl} d WHERE d.entry_id = l.entry_id AND d.locale = l.locale)${and('l.entry_id')})`,
   }
 }
 
@@ -122,11 +150,19 @@ function checkVersion(version: unknown): Version {
   return version
 }
 
+/**
+ * Whether a view of an entry of `col` in another locale than the default one falls back to the
+ * default locale's row where the entry has none in its own (`fallback: 'default'`, with
+ * localized fields).
+ */
+export const fallsBackToDefault = (col: ResolvedCollection): boolean =>
+  col.fallback === 'default' && col.localizedFields.length > 0
+
 function scopeFor(ctx: ReadContext, col: ResolvedCollection, locale: string): Scope {
   if (!ctx.locales.available.includes(locale)) throw badRequest(`Unknown locale "${locale}"`)
   const def = ctx.locales.default
   const everyLocale = col.localizedFields.length === 0
-  const fallback = col.fallback === 'default' && locale !== def && !everyLocale ? def : null
+  const fallback = fallsBackToDefault(col) && locale !== def ? def : null
   return { locale, fallback, everyLocale }
 }
 
@@ -153,11 +189,20 @@ export function localeRowExists(
   }
 }
 
-/** The entry has a row in a locale the view may come from (applied before pagination). */
-function visible(filter: Filter, col: ResolvedCollection, src: Sources, scope: Scope): void {
+/**
+ * The entry (whose id is the SQL expression `entry`) has a row in a locale the view may come from
+ * (applied before pagination).
+ */
+function visible(
+  filter: Filter,
+  col: ResolvedCollection,
+  src: { drafted: boolean },
+  scope: Scope,
+  entry = 'm.id',
+): void {
   if (scope.everyLocale) return
   const locales = scope.fallback === null ? [scope.locale] : [scope.locale, scope.fallback]
-  const exists = localeRowExists(col, src.drafted, 'm.id', locales)
+  const exists = localeRowExists(col, src.drafted, entry, locales)
   filter.sql.push(exists.sql)
   filter.params.push(...exists.params)
 }
@@ -168,7 +213,7 @@ function visible(filter: Filter, col: ResolvedCollection, src: Sources, scope: S
  */
 function localeMatch(
   col: ResolvedCollection,
-  src: Sources,
+  src: { drafted: boolean },
   alias: string,
   scope: Scope,
 ): { sql: string; params: DbValue[] } {
@@ -187,20 +232,28 @@ export function scalarField(col: ResolvedCollection, name: string): FieldDef | n
   return SCALAR_KINDS.has(def.kind) ? def : null
 }
 
+/**
+ * Keep the entries whose fields hold the values of `where`. With `byIds` (a list of `ids`), the
+ * conditions are written so that no index serves them (`+(…)`): SQLite would else read every
+ * entry the filter matches through the index of a filterable field, not the listed entries by
+ * their id.
+ */
 export function whereFilter(
   filter: Filter,
   col: ResolvedCollection,
   where: ListQuery['where'],
+  byIds: boolean,
 ): void {
+  const keep = (condition: string) => filter.sql.push(byIds ? `+(${condition})` : condition)
   for (const [name, value] of Object.entries(where ?? {})) {
     if (scalarField(col, name) === null) throw badRequest(`Cannot filter on "${name}"`)
     if (value === null) {
-      filter.sql.push(`m.${ident(name)} IS NULL`)
+      keep(`m.${ident(name)} IS NULL`)
     } else if (typeof value === 'boolean') {
-      filter.sql.push(`m.${ident(name)} = ?`)
+      keep(`m.${ident(name)} = ?`)
       filter.params.push(value ? 1 : 0)
     } else if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))) {
-      filter.sql.push(`m.${ident(name)} = ?`)
+      keep(`m.${ident(name)} = ?`)
       filter.params.push(value)
     } else {
       throw badRequest(`Invalid filter value for "${name}"`)
@@ -231,15 +284,41 @@ function searchFilter(
   filter.params.push(match, ...locale.params)
 }
 
-/** The ORDER BY of `sort` over the rows of `alias` (`m` by default). */
-export function orderBy(col: ResolvedCollection, sort: string = DEFAULT_SORT, alias = 'm'): string {
+/** Columns that are never NULL in any source: an ascending sort on them needs no NULLS LAST. */
+const NEVER_NULL = new Set(['created_at'])
+/** Columns that are never NULL in live rows (a draft never published has no `published_at`). */
+const NEVER_NULL_LIVE = new Set(['created_at', 'published_at'])
+
+/**
+ * A sort (`-created_at`, `title`…) as its column, direction and the NULLS clause it needs, and
+ * whether the column may be NULL in the rows read (`live`: of the live version).
+ * NULLs sort last either way. A descending sort puts them last by itself; an ascending one needs
+ * NULLS LAST, except on a column that is never NULL, where the clause would keep SQLite from
+ * reading the order from an index.
+ */
+function sortOf(
+  col: ResolvedCollection,
+  sort: string,
+  live: boolean,
+): { key: string; dir: 'ASC' | 'DESC'; nulls: string; nullable: boolean } {
   const desc = sort.startsWith('-')
   const key = desc ? sort.slice(1) : sort
   if (!SORTABLE_COLUMNS.includes(key) && scalarField(col, key) === null) {
     throw badRequest(`Cannot sort by "${sort}"`)
   }
-  const dir = desc ? 'DESC' : 'ASC'
-  return `${alias}.${ident(key)} ${dir} NULLS LAST, ${alias}.id ${dir}`
+  const nullable = !(live ? NEVER_NULL_LIVE : NEVER_NULL).has(key)
+  return { key, dir: desc ? 'DESC' : 'ASC', nulls: desc || nullable ? ' NULLS LAST' : '', nullable }
+}
+
+/** The ORDER BY of `sort` over the rows of `alias` (`m` by default), live rows with `live`. */
+export function orderBy(
+  col: ResolvedCollection,
+  sort: string = DEFAULT_SORT,
+  alias = 'm',
+  live = false,
+): string {
+  const { key, dir, nulls } = sortOf(col, sort, live)
+  return `${alias}.${ident(key)} ${dir}${nulls}, ${alias}.id ${dir}`
 }
 
 export function pageOf(query: { limit?: number | undefined; offset?: number | undefined }): {
@@ -265,6 +344,8 @@ export function pageOf(query: { limit?: number | undefined; offset?: number | un
 interface Page {
   sql: string
   params: DbValue[]
+  /** `Select.everyKey`. */
+  everyKey: boolean
 }
 
 /**
@@ -289,7 +370,7 @@ function hydrateStatements(
           `${head} SELECT * FROM lc WHERE lc.entry_id IN (SELECT id FROM p) ` +
             `AND lc.locale IN (${marks(locales.length)})`,
         )
-        .bind(...page.params, ...locales),
+        .bind(...src.params, ...page.params, ...locales),
     )
   }
 
@@ -319,7 +400,7 @@ function hydrateStatements(
           `${head} ${terms.slice(i, i + MAX_COMPOUND_TERMS).join(' UNION ALL ')} ` +
             'ORDER BY entry_id, field, position',
         )
-        .bind(...page.params, ...fields.slice(i, i + MAX_COMPOUND_TERMS)),
+        .bind(...src.params, ...page.params, ...fields.slice(i, i + MAX_COMPOUND_TERMS)),
     )
   }
   return stmts
@@ -532,6 +613,39 @@ export async function runRead<T>(db: D1Database, read: ReadStatements<T>): Promi
 }
 
 /**
+ * The rows of `m` a read selects: `SELECT <columns> <from>`, bound to `params`. `columns` is `*`
+ * unless `from` joins another table to `m` (then `m.*`, with what else the page needs). With
+ * `everyKey`, a key of the page whose entry is gone is a row too, with a null `id` (`pageByKeys`).
+ */
+interface Select {
+  from: string
+  params: DbValue[]
+  columns?: string
+  everyKey?: boolean
+}
+
+const pageQuery = (select: Select): Page => ({
+  sql: `SELECT ${select.columns ?? '*'} ${select.from}`,
+  params: select.params,
+  everyKey: select.everyKey === true,
+})
+
+/**
+ * What `viewsRead` and `summaryRead` decode to: the views, the rows they were made from (a main
+ * row each, with its locale columns in a summary; with `Select.everyKey`, also a row for each key
+ * that gives no view), the results of the read's `extra` statements and the media its entries use.
+ */
+interface ViewsResult {
+  views: EntryView[]
+  rows: Row[]
+  extra: D1Result<Row>[]
+  media?: MediaUsage
+}
+
+/** The rows of a page that have an entry (`Select.everyKey`). */
+const entriesOf = (rows: Row[]): Row[] => rows.filter((row) => row.id !== null)
+
+/**
  * The read of the main rows `select` (`SELECT * FROM m …`, bound to `params`) picks, with the
  * locale and relation rows of the same entries, the statements of `extra` and, with `media`,
  * the media those entries use: each main row carries its own (`usageColumn`), read for the rows
@@ -543,17 +657,17 @@ function viewsRead(
   col: ResolvedCollection,
   src: Sources,
   scope: Scope,
-  select: { from: string; params: DbValue[] },
+  select: Select,
   extra: D1PreparedStatement[] = [],
   opts: ViewReadOptions = {},
-): ReadStatements<{ views: EntryView[]; extra: D1Result<Row>[]; media?: MediaUsage }> {
-  const page = { sql: `SELECT * ${select.from}`, params: select.params }
+): ReadStatements<ViewsResult> {
+  const page = pageQuery(select)
   const media = opts.media === true
   const main = media
     ? ctx.db
         .prepare(`${src.cte} SELECT s.*, ${usageColumn('s.id')} FROM (${page.sql}) s`)
-        .bind(col.name, ...page.params)
-    : ctx.db.prepare(`${src.cte} ${page.sql}`).bind(...page.params)
+        .bind(...src.params, col.name, ...page.params)
+    : ctx.db.prepare(`${src.cte} ${page.sql}`).bind(...src.params, ...page.params)
   return {
     statements: [main, ...extra, ...hydrateStatements(ctx, col, src, scope, page)],
     decode(results) {
@@ -561,12 +675,19 @@ function viewsRead(
       const extraResults = rest.splice(0, extra.length)
       const rows = mains?.results ?? []
       return {
-        views: toViews(col, scope, rows, hydrationOf(scope, rest)),
+        views: toViews(col, scope, entriesOf(rows), hydrationOf(scope, rest)),
+        rows,
         extra: extraResults,
         ...(media ? { media: { rows: usageRows(rows) } } : {}),
       }
     },
   }
+}
+
+/** The slug field of `col`; a collection without one → `bad_request`. */
+function slugFieldOf(col: ResolvedCollection): string {
+  if (col.slugField === null) throw badRequest(`"${col.name}" has no slug field`)
+  return col.slugField
 }
 
 /** The conditions that pick the entry `ref` names: by id, or by the slug of the locale. */
@@ -582,8 +703,7 @@ function refFilter(
     filter.params.push(ref.id)
     return
   }
-  const slug = col.slugField
-  if (slug === null) throw badRequest(`"${col.name}" has no slug field`)
+  const slug = slugFieldOf(col)
   if (col.localizedFields.includes(slug)) {
     // The locale's slug; a draft row wins over a live row holding the same slug.
     const match = localeMatch(col, src, 'lc', scope)
@@ -598,20 +718,92 @@ function refFilter(
   }
 }
 
+/** The main-row query of the one entry `filter` picks: a draft before a live entry, then by id. */
+const firstEntry = (filter: Filter): Select => ({
+  from: `FROM m WHERE ${conditions(filter)} ORDER BY m._draft DESC, m.id LIMIT 1`,
+  params: filter.params,
+})
+
 /** The main-row query of the entry `ref` names, as `getEntryView` picks it. */
-function entrySelect(
-  col: ResolvedCollection,
-  src: Sources,
-  scope: Scope,
-  ref: ViewRef,
-): { from: string; params: DbValue[] } {
+function entrySelect(col: ResolvedCollection, src: Sources, scope: Scope, ref: ViewRef): Select {
   const filter: Filter = { sql: [], params: [] }
   visible(filter, col, src, scope)
   refFilter(col, src, scope, ref, filter)
-  return {
-    from: `FROM m WHERE ${conditions(filter)} ORDER BY m._draft DESC, m.id LIMIT 1`,
-    params: filter.params,
+  return firstEntry(filter)
+}
+
+/**
+ * The entry `ref` names in the draft version, for a draft overlay of that entry alone
+ * (`sources`): its id, or the entry `refFilter` picks by the slug. The slug is looked up in the
+ * draft and in the live table, each on its own: the live one by the index of its slugs, the draft
+ * one, which has none, over the rows of the entries that have a draft. Two drafts may hold the
+ * same slug until one is published: the lower id is picked, in every statement of the read.
+ */
+function draftPick(col: ResolvedCollection, scope: Scope, ref: ViewRef): EntryPick {
+  if ('id' in ref) return { sql: 'SELECT ?', params: [ref.id] }
+  const slug = slugFieldOf(col)
+  const t = col.tables
+  const drafted = { drafted: true }
+  if (col.localizedFields.includes(slug)) {
+    const match = (alias: string) => localeMatch(col, drafted, alias, scope)
+    const draft = match('d')
+    const live = match('l')
+    // Every locale of `match`, so that the live lookup reads the index (locale, slug).
+    const locales = scope.fallback === null ? [scope.locale] : [scope.locale, scope.fallback]
+    return {
+      sql:
+        'SELECT entry_id FROM (' +
+        `SELECT d.entry_id, d.locale, 1 AS _draft FROM ${t.draftLocales} d ` +
+        `WHERE d.${ident(slug)} = ? AND ${draft.sql} ` +
+        `UNION ALL SELECT l.entry_id, l.locale, 0 FROM ${t.locales} l ` +
+        `WHERE l.locale IN (${marks(locales.length)}) AND l.${ident(slug)} = ? AND ${live.sql} ` +
+        `AND NOT EXISTS (SELECT 1 FROM ${t.draftLocales} d ` +
+        'WHERE d.entry_id = l.entry_id AND d.locale = l.locale)' +
+        ') ORDER BY locale = ? DESC, _draft DESC, entry_id LIMIT 1',
+      params: [ref.slug, ...draft.params, ...locales, ref.slug, ...live.params, scope.locale],
+      once: true,
+    }
   }
+  // A shared slug: the first entry that shows in the locale.
+  const holds = (alias: string): Filter => {
+    const filter: Filter = { sql: [`${alias}.${ident(slug)} = ?`], params: [ref.slug] }
+    visible(filter, col, drafted, scope, `${alias}.id`)
+    return filter
+  }
+  const draft = holds('d')
+  const live = holds('l')
+  return {
+    sql:
+      `SELECT id FROM (SELECT d.id, 1 AS _draft FROM ${t.draftMain} d WHERE ${conditions(draft)} ` +
+      `UNION ALL SELECT l.id, 0 FROM ${t.main} l WHERE ${conditions(live)} ` +
+      `AND NOT EXISTS (SELECT 1 FROM ${t.draftMain} d WHERE d.id = l.id)` +
+      ') ORDER BY _draft DESC, id LIMIT 1',
+    params: [...draft.params, ...live.params],
+    once: true,
+  }
+}
+
+/**
+ * The CTEs and the main-row query of the entry `ref` names in `version` (`entrySelect`), with the
+ * fields `kept` names. The draft version is overlaid for that entry alone (`draftPick`), so its
+ * read costs the rows of one entry, not of the collection.
+ */
+function entrySource(
+  col: ResolvedCollection,
+  version: Version,
+  scope: Scope,
+  ref: ViewRef,
+  kept?: ReadonlySet<string>,
+): { src: Sources; select: Select } {
+  if (!overlaid(col, version)) {
+    const src = sources(col, version, kept)
+    return { src, select: entrySelect(col, src, scope, ref) }
+  }
+  const src = sources(col, version, kept, true, draftPick(col, scope, ref))
+  // `m` holds the picked entry only.
+  const filter: Filter = { sql: [], params: [] }
+  visible(filter, col, src, scope)
+  return { src, select: firstEntry(filter) }
 }
 
 /** The read of `getEntryView`. */
@@ -624,9 +816,10 @@ export function entryViewRead(
   opts: ViewReadOptions = {},
 ): ReadStatements<{ view: EntryView | null; media?: MediaUsage }> {
   const col = ctx.collection(collection)
-  const src = sources(col, checkVersion(version))
+  checkVersion(version)
   const scope = scopeFor(ctx, col, locale)
-  const read = viewsRead(ctx, col, src, scope, entrySelect(col, src, scope, ref), [], opts)
+  const { src, select } = entrySource(col, version, scope, ref)
+  const read = viewsRead(ctx, col, src, scope, select, [], opts)
   return {
     statements: read.statements,
     decode(results) {
@@ -706,11 +899,11 @@ export function liveLocaleRowsRead(
   } else {
     // Only the slug's column: the pick by slug reads it, nothing else does.
     const kept = new Set(col.slugField === null ? [] : [col.slugField])
-    const src = sources(col, checkVersion(entry.version), kept)
+    checkVersion(entry.version)
     const scope = scopeFor(ctx, col, entry.locale)
-    const select = entrySelect(col, src, scope, entry.ref)
+    const { src, select } = entrySource(col, entry.version, scope, entry.ref, kept)
     head = `${src.cte}, p AS (SELECT * ${select.from}) `
-    params = select.params
+    params = [...src.params, ...select.params]
     picked = 'l.id IN (SELECT id FROM p)'
   }
   // A localized field is read from the locale row, a shared one from the main row.
@@ -770,17 +963,42 @@ export function uniqueIds(ids: string[]): string[] {
 /**
  * Keep only the entries `ids` (bound as one JSON parameter, however many: D1 caps the bound
  * parameters of a statement). Returns the ORDER BY that lists them in the order of `ids`,
- * bound to `json`.
+ * bound to `list`.
  */
-export function idsFilter(filter: Filter, ids: string[]): { order: string; json: string } {
-  const json = JSON.stringify(ids)
-  filter.sql.push('m.id IN (SELECT value FROM json_each(?))')
-  filter.params.push(json)
-  return { order: idsOrder('m'), json }
+export function idsFilter(filter: Filter, ids: string[]): { order: string; list: string } {
+  onlyIds(filter, ids)
+  return orderOfIds(ids)
 }
 
-/** The ORDER BY that lists the rows of `alias` in the order of the ids bound as JSON. */
-const idsOrder = (alias: string) => `(SELECT j.key FROM json_each(?) j WHERE j.value = ${alias}.id)`
+/** Keep only the entries `ids`. */
+function onlyIds(filter: Filter, ids: string[]): void {
+  filter.sql.push('m.id IN (SELECT value FROM json_each(?))')
+  filter.params.push(JSON.stringify(ids))
+}
+
+/** The entries `ids`, for a draft overlay of them alone (`sources`). */
+const idsPick = (ids: string[]): EntryPick => ({
+  sql: 'SELECT value FROM json_each(?)',
+  params: [JSON.stringify(ids)],
+})
+
+/**
+ * The ORDER BY that lists the rows of `alias` in the order of the ids bound as `idsList`: by the
+ * place of the entry's id in that text. A lookup in the ids as rows (`json_each`) would read them
+ * all again for each entry, in each statement of the read.
+ *
+ * The ids of the list may be any text of a request, and an entry's id is found at its own place
+ * only: a quote within an id is escaped (`\"`), so `,"` followed by an id and a quote is a whole id
+ * of the list, not a part of one or the start of a longer one. (It could also be the end of an id
+ * with a comma last, for an entry whose own id starts with a comma; `newId` makes none.)
+ */
+const idsOrder = (alias: string) => `instr(?, ',' || json_quote(${alias}.id))`
+
+/** `ids` as `idsOrder` searches them: `,"a","b"`, each id quoted as JSON, as `json_quote` does. */
+const idsList = (ids: string[]) => ids.map((id) => `,${JSON.stringify(id)}`).join('')
+
+/** The ORDER BY that lists the rows of `m` in the order of `ids`, and the `list` it binds. */
+const orderOfIds = (ids: string[]) => ({ order: idsOrder('m'), list: idsList(ids) })
 
 /**
  * The read of `getEntryViews`: the views of entries `ids` in input order, with the media they
@@ -795,9 +1013,10 @@ export function entryViewsRead(
   opts: ViewReadOptions = {},
 ): ReadStatements<{ views: EntryView[]; media?: MediaUsage }> {
   const col = ctx.collection(collection)
-  const src = sources(col, checkVersion(version))
+  checkVersion(version)
   const scope = scopeFor(ctx, col, locale)
   const unique = uniqueIds(ids)
+  const src = sources(col, version, undefined, true, idsPick(unique))
   if (unique.length === 0) {
     return {
       statements: [],
@@ -806,7 +1025,8 @@ export function entryViewsRead(
   }
   const filter: Filter = { sql: [], params: [] }
   visible(filter, col, src, scope)
-  idsFilter(filter, unique)
+  // The draft overlay is built over these entries alone.
+  if (!src.drafted) onlyIds(filter, unique)
   const read = viewsRead(
     ctx,
     col,
@@ -896,7 +1116,8 @@ function describedColumn(col: ResolvedCollection, name: string): string {
  * keeps the page the outer loop, so the locale rows are read by key, once per entry. The page's
  * order is applied again (`order`, over `s`): SQLite keeps it through the join for live rows,
  * not always for the draft overlay (a compound `m`). Only the columns of `names` (and of what
- * the page filters and sorts on).
+ * the page filters and sorts on). With `everyKey` the join is a `LEFT JOIN`, which keeps the page
+ * outer as well, and every row of it.
  */
 function summaryListStatement(
   ctx: ReadContext,
@@ -905,7 +1126,7 @@ function summaryListStatement(
   scope: Scope,
   names: string[],
   summary: Summary,
-  page: { sql: string; params: DbValue[] },
+  page: Page,
   order: { sql: string; params: DbValue[] },
   media: boolean,
 ): { statement: D1PreparedStatement; mediaColumns: number } {
@@ -917,7 +1138,7 @@ function summaryListStatement(
     if (scope.everyLocale) {
       const statement = ctx.db
         .prepare(`${src.cte} SELECT s.*${usage} FROM (${page.sql}) s ORDER BY ${order.sql}`)
-        .bind(...usageParams, ...page.params, ...order.params)
+        .bind(...src.params, ...usageParams, ...page.params, ...order.params)
       return { statement, mediaColumns: 1 }
     }
     return {
@@ -943,7 +1164,7 @@ function localizedSummaries(
   scope: Scope,
   names: string[],
   summary: Summary,
-  page: { sql: string; params: DbValue[] },
+  page: Page,
   order: { sql: string; params: DbValue[] },
   usage: { sql: string; params: DbValue[] },
 ): D1PreparedStatement {
@@ -958,10 +1179,10 @@ function localizedSummaries(
   return ctx.db
     .prepare(
       `${src.cte} SELECT s.*, lc.entry_id, lc.locale${localized.join('')}${usage.sql} ` +
-        `FROM (${page.sql}) s CROSS JOIN lc ON lc.entry_id = s.id AND ${match.sql} ` +
+        `FROM (${page.sql}) s ${page.everyKey ? 'LEFT' : 'CROSS'} JOIN lc ON lc.entry_id = s.id AND ${match.sql} ` +
         `ORDER BY ${order.sql}`,
     )
-    .bind(...usage.params, ...page.params, ...match.params, ...order.params)
+    .bind(...src.params, ...usage.params, ...page.params, ...match.params, ...order.params)
 }
 
 /** Where a related views read takes its entry ids from. */
@@ -996,7 +1217,7 @@ function relatedViewsStatement(
   if (scope.everyLocale) {
     return ctx.db
       .prepare(`${head} SELECT m.*${usage} ${byIds}`)
-      .bind(...ids.withParams, ...usageParams, ...ids.fromParams)
+      .bind(...src.params, ...ids.withParams, ...usageParams, ...ids.fromParams)
   }
   const localized = columnsOf(
     col,
@@ -1008,7 +1229,7 @@ function relatedViewsStatement(
       `${head} SELECT m.*, lc.entry_id, lc.locale${localized.join('')}${usage} ${byIds} ` +
         `JOIN lc ON lc.entry_id = m.id AND ${match.sql}`,
     )
-    .bind(...ids.withParams, ...usageParams, ...ids.fromParams, ...match.params)
+    .bind(...src.params, ...ids.withParams, ...usageParams, ...ids.fromParams, ...match.params)
 }
 
 /** The related views of the rows of a `relatedViewsStatement`, in no particular order. */
@@ -1202,13 +1423,18 @@ export async function getRelatedViews(
 
 /**
  * A page of `listEntries`. `total` is the number of matches (`null` with `count: false`);
- * `hasNext` tells whether entries follow the page: from the total, or with `peek` from the
- * entry read past the page (`null` with neither).
+ * `hasNext` tells whether entries follow the page: from the total, or with `peek` or `after`
+ * from the entry read past the page (`null` with neither). A search read from the search index in
+ * date order (`searchPage`) always reads that entry. Its page may then have fewer entries than
+ * `limit`: a search row whose entry was deleted by hand takes a place. `next` is the cursor of the page's
+ * last entry when `hasNext` is `true`, for `ListQuery.after`; else `null`, and always for a
+ * list of `ids`.
  */
 export interface ListPage {
   items: EntryView[]
   total: number | null
   hasNext: boolean | null
+  next: string | null
   media?: MediaUsage
 }
 
@@ -1224,12 +1450,12 @@ function summaryRead(
   scope: Scope,
   names: string[],
   summary: Summary,
-  select: { from: string; params: DbValue[] },
+  select: Select,
   order: { sql: string; params: DbValue[] },
   extra: D1PreparedStatement[],
   media: boolean,
-): ReadStatements<{ views: EntryView[]; extra: D1Result<Row>[]; media?: MediaUsage }> {
-  const page = { sql: `SELECT * ${select.from}`, params: select.params }
+): ReadStatements<ViewsResult> {
+  const page = pageQuery(select)
   const main = summaryListStatement(ctx, col, src, scope, names, summary, page, order, media)
   return {
     statements: [main.statement, ...extra],
@@ -1238,7 +1464,8 @@ function summaryRead(
       const rows = mains?.results ?? []
       const locales = scope.everyLocale ? [] : rows
       return {
-        views: toViews(col, scope, rows, { locales, relations: [] }, names),
+        views: toViews(col, scope, entriesOf(rows), { locales, relations: [] }, names),
+        rows,
         extra: extraResults,
         ...(media ? { media: { rows: usageRows(rows, main.mediaColumns) } } : {}),
       }
@@ -1247,10 +1474,455 @@ function summaryRead(
 }
 
 /**
- * The read of `listEntries`: one batch of the page (with `peek`, one entry more), its total
- * and the locale and relation rows of its entries (and their media with `opts.media`). With
- * `opts.summary`, the entries are summaries (`summaryRead`). A query without tokens reads
- * nothing.
+ * The key a list's page is selected by, over the rows of its source: the sort column `sort` and
+ * the id `id` (SQL expressions), in direction `dir`, with `nulls`; `nullable` when `sort` may be
+ * NULL (`sortOf`), and `indexed` when an index of the source reads the rows in its order.
+ */
+interface PageKey {
+  sort: string
+  id: string
+  dir: 'ASC' | 'DESC'
+  nulls: string
+  nullable: boolean
+  indexed: boolean
+}
+
+/** The ORDER BY of `key`, over its own expressions or over the columns `sort` and `id`. */
+const keyOrder = (key: PageKey, sort = key.sort, id = key.id) =>
+  `${sort} ${key.dir}${key.nulls}, ${id} ${key.dir}`
+
+/**
+ * Where a list selects its page from: `from` (a FROM clause and its WHERE) bound to `params`,
+ * ordered by `key`. `keys`, when set, is a FROM clause over the same entries that names only
+ * columns of an index (no row of `m`), for the covering skip (`coveringSelect`).
+ */
+interface PageSource {
+  from: string
+  params: DbValue[]
+  key: PageKey
+  keys?: { from: string; params: DbValue[] }
+  /**
+   * The row of entry `id` in the table the key is read from, as a FROM clause and its WHERE,
+   * where `column` is the key: for a cursor without its key (`afterCursor`).
+   */
+  entry(id: string): { column: string; from: string; params: DbValue[] }
+}
+
+/**
+ * How a list that shows only the entries with a row in one locale selects its page through the
+ * live locale table's sort copies (`LOCALE_SORT_COPIES`), keyed (locale, copy, entry_id), or
+ * `null` when it selects its page through the main table. A list in a locale that few entries
+ * have then reads the entries that have it, not every entry it passes over in the main table's
+ * order.
+ *
+ * It applies to an unfiltered list of live rows, in a scope without fallback, by `created_at` or
+ * `published_at` (either direction). The copies equal the main row's columns, so the order is
+ * the main table's, and like those columns they are never NULL, but for the rows of an entry
+ * that a Worker of the previous version wrote between the migration that added the copies and
+ * its deploy, until the entry's next live write fills them in. A filtered or searched list
+ * keeps the main table, where a filterable field's index or the search's matches bound what it
+ * reads in the locales most entries have. The list has no filter, so its source has no other
+ * condition than the locale.
+ */
+function localeDriver(
+  col: ResolvedCollection,
+  src: Sources,
+  scope: Scope,
+  query: ListQuery,
+): PageSource | null {
+  if (src.drafted || scope.everyLocale || scope.fallback !== null) return null
+  if (!hasLocaleSortCopies(col)) return null
+  if (query.ids !== undefined || query.q !== undefined) return null
+  if (Object.keys(query.where ?? {}).length > 0) return null
+  const { key, dir, nulls } = sortOf(col, query.sort ?? DEFAULT_SORT, true)
+  if (!Object.hasOwn(LOCALE_SORT_COPIES, key)) return null
+  const copy = ident(LOCALE_SORT_COPIES[key as keyof typeof LOCALE_SORT_COPIES])
+  const locales = col.tables.locales
+  return {
+    from: `FROM ${locales} x CROSS JOIN m ON m.id = x.entry_id WHERE x.locale = ?`,
+    params: [scope.locale],
+    // A copy may be NULL until its entry's next live write (see above).
+    key: { sort: `x.${copy}`, id: 'x.entry_id', dir, nulls, nullable: true, indexed: true },
+    keys: { from: `FROM ${locales} x WHERE x.locale = ?`, params: [scope.locale] },
+    entry: (id) => ({
+      column: `ck.${copy}`,
+      from: `FROM ${locales} ck WHERE ck.locale = ? AND ck.entry_id = ?`,
+      params: [scope.locale, id],
+    }),
+  }
+}
+
+/**
+ * The page of `source` at `offset` (`limit` entries), selected through the covering index
+ * before any row is read: the subquery `k` reads only the ids and sort keys of the entries up
+ * to the page, from the index of the sort (with the columns its filters name, or the index of
+ * the locale's sort copies), skips `offset` of them and keeps the page's; then the page's main
+ * rows are read by id. A skipped entry costs about one row, its index entry, where selecting
+ * whole rows also reads its main row.
+ *
+ * The page carries its sort key as `_sort` and `_sort_id`, and `outer` orders the rows of a page
+ * `s` by them: SQLite then keeps the page's order through a join instead of sorting it.
+ */
+function coveringSelect(
+  source: PageSource,
+  limit: number,
+  offset: number,
+): { select: Select; outer: string } {
+  const { key } = source
+  const keys = source.keys ?? { from: source.from, params: source.params }
+  return pageByKeys(
+    key,
+    `SELECT ${key.id} AS _sort_id, ${key.sort} AS _sort ${keys.from} ` +
+      `ORDER BY ${keyOrder(key)} LIMIT ? OFFSET ?`,
+    [...keys.params, limit, offset],
+  )
+}
+
+/**
+ * The page whose ids and sort keys the query `k` (`_sort_id`, `_sort`, in the order of `key`)
+ * selects: its main rows read by id, in that order (`coveringSelect`). With `everyKey`, a key
+ * without a main row stays in the page, as a row of nulls but for its key.
+ */
+function pageByKeys(
+  key: PageKey,
+  k: string,
+  params: DbValue[],
+  everyKey = false,
+): { select: Select; outer: string } {
+  return {
+    select: {
+      everyKey,
+      columns: 'm.*, k._sort AS _sort, k._sort_id AS _sort_id',
+      from:
+        `FROM (${k}) k ${everyKey ? 'LEFT' : 'CROSS'} JOIN m ON m.id = k._sort_id ` +
+        `ORDER BY ${keyOrder(key, 'k._sort', 'k._sort_id')}`,
+      params,
+    },
+    outer: keyOrder(key, 's._sort', 's._sort_id'),
+  }
+}
+
+/** An SQL condition and its bound parameters. */
+interface Condition {
+  sql: string
+  params: DbValue[]
+}
+
+/**
+ * The entries after `cursor` in the order of the key of `source`, as one to three conditions,
+ * each a range of that order that an index of the sort reads in order: first the entries after
+ * the cursor among those whose key is NULL as the cursor's is or is not; then, when the order
+ * puts the others after those, all of them: the NULL keys after a key that is not NULL (NULLs
+ * last), or the keys that are not NULL after a NULL key (NULLs first, `sortOf`). The cursor's
+ * key is compared with the row-value form, `(key, id) < (?, ?)` (`>` ascending), which SQLite
+ * reads as a range of the index.
+ *
+ * A cursor without its key (`encodeCursor`) reads it from entry `id` (`PageSource.entry`), in
+ * a subquery SQLite runs once (one row): the conditions then hold for either a NULL key or
+ * another, and test which one it is.
+ */
+function afterCursor(source: PageSource, cursor: Cursor): Condition[] {
+  const { key } = source
+  const op = key.dir === 'DESC' ? '<' : '>'
+  const nullsLast = key.nulls !== ''
+  if (cursor.key === null) {
+    const nulls = { sql: `${key.sort} IS NULL AND ${key.id} ${op} ?`, params: [cursor.id] }
+    return nullsLast ? [nulls] : [nulls, { sql: `${key.sort} IS NOT NULL`, params: [] }]
+  }
+  if (cursor.key !== undefined) {
+    const seek = { sql: `(${key.sort}, ${key.id}) ${op} (?, ?)`, params: [cursor.key, cursor.id] }
+    return key.nullable && nullsLast ? [seek, { sql: `${key.sort} IS NULL`, params: [] }] : [seek]
+  }
+  const entry = source.entry(cursor.id)
+  const k = { sql: `(SELECT ${entry.column} ${entry.from})`, params: entry.params }
+  // Not NULL: the row-value comparison holds for no row when the key read is NULL.
+  const seek = {
+    sql: `(${key.sort}, ${key.id}) ${op} (${k.sql}, ?)`,
+    params: [...k.params, cursor.id],
+  }
+  if (!key.nullable) return [seek]
+  const afterId = { sql: `${key.sort} IS NULL AND ${key.id} ${op} ?`, params: [cursor.id] }
+  if (nullsLast) {
+    // A NULL key: the NULLs after the id. Another: every NULL, those up to the id too.
+    const upTo = key.dir === 'DESC' ? '>=' : '<='
+    return [
+      seek,
+      afterId,
+      {
+        sql: `${key.sort} IS NULL AND ${key.id} ${upTo} ? AND ${k.sql} IS NOT NULL`,
+        params: [cursor.id, ...k.params],
+      },
+    ]
+  }
+  // NULLs first. A NULL key: the NULLs after the id, then every key that is not NULL.
+  return [
+    seek,
+    { sql: `${afterId.sql} AND ${k.sql} IS NULL`, params: [...afterId.params, ...k.params] },
+    { sql: `${key.sort} IS NOT NULL AND ${k.sql} IS NULL`, params: k.params },
+  ]
+}
+
+/** How many matches of the default language a cut search looks at past the page's own. */
+const SEARCH_WINDOW = 100
+
+/** A search page in date order: the query of its ids, and the end of a search that may be cut. */
+interface SearchPage {
+  /** Selects `_sort_id` and `_sort` of the page's entries, in the order of the list. */
+  keys: string
+  params: DbValue[]
+  /** Selects the key of the last match looked at, if the search stopped there (`ListQuery.search`). */
+  end: Condition | null
+}
+
+/**
+ * The page (`limit` entries from `offset`) of a search of live rows by `created_at`, read from the
+ * search index in its own order: a rowid holds the language and the date of its row (`fts.ts`), so
+ * each range of rowids gives its first matches and stops. Each range reads up to `offset + limit`
+ * of them, and the merged ones are put in the order of the list. The rows that are in no order (the
+ * leftovers, normally none) are all read.
+ *
+ * While the index holds a row of an older version, its order says nothing: every match is read and
+ * sorted. Both reads are in the statement, and the first thing it does is to look for such a row
+ * (`gate.old`, one lookup); a `LIMIT` of 0 ends the other read before it starts. Without localized
+ * fields an entry is found by its row in any language, so a row in one that is no longer configured
+ * counts as an old one: no range is read for it.
+ *
+ * The index may hold rows of entries that are gone (deleted with SQL, or by an older version after a
+ * rollback; a reindex removes them). To leave them out here would cost another row a match, so they
+ * are keys of the page like any other: `hasNext` and `next` come from the keys, not from the
+ * entries found for them, or such a row would end the list before its end.
+ *
+ * In a language that falls back, an entry without a row in it shows through the default language's
+ * matches. With `cut`, only the newest `offset + limit + SEARCH_WINDOW` of those are looked at.
+ *
+ * `null` when the cursor holds no date: the page is then read as any other, or refused with `cut`,
+ * since that read is not bounded. No cursor a search by date gives is without one.
+ */
+function searchPage(
+  col: ResolvedCollection,
+  src: Sources,
+  scope: Scope,
+  locales: string[],
+  match: string,
+  source: PageSource,
+  cursor: Cursor | null,
+  limit: number,
+  offset: number,
+  cut: boolean,
+): SearchPage | null {
+  const fts = col.tables.fts as string
+  const main = col.tables.main
+  const { dir } = source.key
+  // A range after a cursor may start with one entry before it (`ftsRanges`).
+  const first = offset + limit + (cursor === null ? 0 : 1)
+  const looked = first + SEARCH_WINDOW
+  const from = cursor === null ? undefined : { createdAt: cursor.key, id: cursor.id, dir }
+  // Without localized fields every row of an entry holds the same text, whatever its language.
+  const own = rangesOf(scope.everyLocale ? locales : [scope.locale], from)
+  const standIns = scope.fallback === null ? [] : rangesOf([scope.fallback], from)
+  if (own === null || standIns === null) {
+    if (cut) throw badRequest('Malformed cursor')
+    return null
+  }
+
+  const old =
+    `EXISTS (SELECT 1 FROM ${fts} WHERE rowid BETWEEN 1 AND ${OLD_ROWID_MAX})` +
+    (scope.everyLocale
+      ? ` OR EXISTS (SELECT 1 FROM json_each(?) g WHERE EXISTS (SELECT 1 FROM ${fts} ` +
+        `WHERE rowid BETWEEN ${rangeEnd('g', 0)} AND ${rangeEnd('g', 1)}))`
+      : '')
+  const gate = `gate(old) AS MATERIALIZED (SELECT ${old})`
+  const gateParams: DbValue[] = scope.everyLocale
+    ? [JSON.stringify(ftsGaps(locales).map((g) => [g.lo, g.hi]))]
+    : []
+  const inOrder = '(SELECT old FROM gate) = 0'
+  /** The condition that the entry of these columns is past the cursor. */
+  const past = (at: string, id: string): Condition =>
+    cursor === null
+      ? { sql: '1', params: [] }
+      : {
+          sql: `(${at}, ${id}) ${dir === 'DESC' ? '<' : '>'} (?, ?)`,
+          params: [cursor.key as DbValue, cursor.id],
+        }
+
+  // The rows of range `r` (`rangesOf`), in its language and in date order. Their keys come from the
+  // index alone: a read of each match's main row would cost another row a match.
+  const time = ftsTimeSql(`${fts}.rowid`, rangeEnd('r', 3), '(r.value ->> 4)')
+  const inRange =
+    `SELECT ${fts}.entry_id AS id, ${time} AS ms, ${fts}.rowid AS r FROM ${fts} ` +
+    `WHERE ${fts} MATCH ? AND ${fts}.rowid BETWEEN ${rangeEnd('r', 0)} AND ${rangeEnd('r', 1)} ` +
+    `AND ${fts}.locale = (r.value ->> 2) ORDER BY ${fts}.rowid ${dir}`
+  /** The keys of the entries the query `one` selects for each bound range: it runs once a range. */
+  const eachRange = (one: string) =>
+    `SELECT k.value ->> 0 AS _sort_id, ${ftsCreatedAtSql('(k.value ->> 1)')} AS _sort ` +
+    `FROM json_each(?) r CROSS JOIN json_each((SELECT json_group_array(json_array(id, ms)) ` +
+    `FROM (${one}))) k WHERE ${inOrder}`
+  const limitOf = (n: number) => `LIMIT iif(${inOrder}, ${n}, 0)`
+
+  // A live search row is written and deleted with the locale row it is made of, so an entry these
+  // ranges find has that row: checking it again (`visible`) would cost a row a match.
+  const arms: Condition[] = [
+    { sql: eachRange(`${inRange} ${limitOf(first)}`), params: [JSON.stringify(own), match] },
+  ]
+  let end: Condition | null = null
+  if (standIns.length > 0) {
+    // The entries that show in the default language.
+    const requested = localeRowExists(col, false, 'w.id', [scope.locale])
+    arms.push({
+      sql: eachRange(
+        `SELECT * FROM (${inRange} ${limitOf(cut ? looked : -1)}) w ` +
+          `WHERE NOT ${requested.sql} ORDER BY w.r ${dir} LIMIT ${first}`,
+      ),
+      params: [JSON.stringify(standIns), match, ...requested.params],
+    })
+    if (cut) {
+      end = {
+        sql:
+          `WITH ${gate} ${eachRange(`${inRange} ${limitOf(1)} OFFSET ${looked - 1}`)} ` +
+          `ORDER BY ${keyOrder(source.key, '_sort', '_sort_id')} LIMIT 1`,
+        params: [...gateParams, JSON.stringify(standIns), match],
+      }
+    }
+  }
+
+  // The other matches are read with their main row.
+  const row = 'SELECT h.id AS _sort_id, h.created_at AS _sort'
+  const shown: Filter = { sql: [], params: [] }
+  visible(shown, col, src, scope, 'h.id')
+  const after = past('h.created_at', 'h.id')
+  const keep = `${conditions(shown)} AND ${after.sql}`
+  const any = scope.everyLocale ? { sql: '1', params: [] } : localeMatch(col, src, fts, scope)
+  const rest = [match, ...any.params, ...shown.params, ...after.params]
+  arms.push(
+    {
+      sql:
+        `${row} FROM ${fts} CROSS JOIN ${main} h ON h.id = ${fts}.entry_id ` +
+        `WHERE ${fts} MATCH ? AND ${fts}.rowid BETWEEN ${LEFTOVER_ROWIDS.lo} ` +
+        `AND ${LEFTOVER_ROWIDS.hi} AND ${inOrder} AND ${any.sql} AND ${keep}`,
+      params: rest,
+    },
+    {
+      sql:
+        `SELECT * FROM (${row} FROM ${main} h WHERE h.id IN (SELECT ${fts}.entry_id FROM ${fts} ` +
+        `WHERE ${fts} MATCH ? AND ${fts}.v = 'live' AND ${any.sql}) AND ${keep} ` +
+        `ORDER BY ${keyOrder(source.key, 'h.created_at', 'h.id')} LIMIT iif(${inOrder}, 0, ${first}))`,
+      params: rest,
+    },
+  )
+  const found = past('_sort', '_sort_id')
+  return {
+    // Without localized fields an entry is found once for each language, by the same text.
+    keys:
+      `WITH ${gate}, found AS (${arms.map((arm) => arm.sql).join(' UNION ALL ')}) ` +
+      `SELECT ${scope.everyLocale ? 'DISTINCT ' : ''}_sort_id, _sort FROM found ` +
+      `WHERE ${found.sql} ` +
+      `ORDER BY ${keyOrder(source.key, '_sort', '_sort_id')} LIMIT ? OFFSET ?`,
+    params: [...gateParams, ...arms.flatMap((arm) => arm.params), ...found.params, limit, offset],
+    end,
+  }
+}
+
+/** A range of a search page, as bound: `[lo, hi, locale, start, idBits]` (`ftsRanges`). */
+type BoundRange = [lo: string, hi: string, locale: string, start: string, idBits: number]
+
+/** The ranges of `locales`; `null` when `from` has no date. */
+function rangesOf(locales: string[], from: Parameters<typeof ftsRanges>[1]): BoundRange[] | null {
+  const all: BoundRange[] = []
+  for (const locale of locales) {
+    const ranges = ftsRanges(locale, from)
+    if (ranges === null) return null
+    all.push(...ranges.map((r): BoundRange => [r.lo, r.hi, locale, r.start, r.idBits]))
+  }
+  return all
+}
+
+/** Rowid `i` of the range that `json_each` row `alias` holds: bound as text, since JSON numbers may be cut. */
+const rangeEnd = (alias: string, i: 0 | 1 | 3) => `CAST(${alias}.value ->> ${i} AS INTEGER)`
+
+/** `conditions` as one condition, any of them. */
+const anyOf = (conditions: Condition[]): Condition => ({
+  sql:
+    conditions.length === 1
+      ? (conditions[0] as Condition).sql
+      : conditions.map((c) => `(${c.sql})`).join(' OR '),
+  params: conditions.flatMap((c) => c.params),
+})
+
+/**
+ * The page of `source` after `cursor` (`limit` entries), selected through the covering index
+ * as `coveringSelect` does, but from the cursor's entry on: the index is entered at the cursor's
+ * key, so the entries before it are not read. With several ranges (`afterCursor`) and a key
+ * an index reads in order, each range reads up to `limit` entries in that order, and SQLite
+ * merges them and keeps the first `limit`. Without such an index, the ranges are one condition:
+ * the source is read and sorted once, as for the first page.
+ */
+function cursorSelect(
+  source: PageSource,
+  cursor: Cursor,
+  limit: number,
+): { select: Select; outer: string } {
+  const { key } = source
+  const keys = source.keys ?? { from: source.from, params: source.params }
+  const after = afterCursor(source, cursor)
+  const ranges = key.indexed ? after : [anyOf(after)]
+  const range = (r: Condition) =>
+    `SELECT ${key.id} AS _sort_id, ${key.sort} AS _sort ${keys.from} AND (${r.sql})`
+  // `OFFSET ?` (0) as every page statement has it, so the statement reads as a page's.
+  if (ranges.length === 1) {
+    const [r] = ranges as [Condition]
+    return pageByKeys(key, `${range(r)} ORDER BY ${keyOrder(key)} LIMIT ? OFFSET ?`, [
+      ...keys.params,
+      ...r.params,
+      limit,
+      0,
+    ])
+  }
+  return pageByKeys(
+    key,
+    `${ranges.map(range).join(' UNION ALL ')} ` +
+      `ORDER BY ${keyOrder(key, '_sort', '_sort_id')} LIMIT ? OFFSET ?`,
+    [...ranges.flatMap((r) => [...keys.params, ...r.params]), limit, 0],
+  )
+}
+
+/**
+ * The cursor of `query.after`, or `null` without one. Throws `bad_request` for a cursor with ids
+ * or an offset other than 0, a malformed one (`decodeCursor`) and one of another sort than the
+ * query's.
+ */
+function cursorOf(query: ListQuery): Cursor | null {
+  if (query.after === undefined) return null
+  // An offset of 0 is no offset.
+  if ((query.offset !== undefined && query.offset !== 0) || query.ids !== undefined) {
+    throw badRequest('after cannot be combined with offset or ids')
+  }
+  const cursor = decodeCursor(query.after)
+  const sort = query.sort ?? DEFAULT_SORT
+  if (cursor.sort !== sort) {
+    throw badRequest(`This cursor belongs to sort "${cursor.sort}", not "${sort}"`)
+  }
+  return cursor
+}
+
+/**
+ * The cursor (`sort`) of the entry `view`, from its main row among `rows`: the page's sort key
+ * as the page read it (`_sort`, which the locale driver reads from the sort copy), else the
+ * column `key`. `null` when the row is not there.
+ */
+function cursorAt(sort: string, key: string, view: EntryView, rows: Row[]): string | null {
+  const row = rows.find((r) => String(r.id) === view.id)
+  if (row === undefined) return null
+  const value = Object.hasOwn(row, '_sort') ? row._sort : row[key]
+  const k = typeof value === 'string' || typeof value === 'number' ? value : null
+  return encodeCursor({ sort, key: k, id: view.id })
+}
+
+/**
+ * The read of `listEntries`: one batch of the page (with `peek` or `after`, one entry more), its
+ * total and the locale and relation rows of its entries (and their media with `opts.media`).
+ * With `opts.summary`, the entries are summaries (`summaryRead`). A query without tokens reads
+ * nothing. A page of live rows with an offset is selected through the covering index
+ * (`coveringSelect`), and one after a cursor from the cursor on (`cursorSelect`).
  */
 export function listRead(
   ctx: ReadContext,
@@ -1266,13 +1938,19 @@ export function listRead(
     names === undefined
       ? undefined
       : new Set([...names, ...Object.keys(query.where ?? {}), (query.sort ?? '').replace(/^-/, '')])
-  const src = sources(col, checkVersion(query.version), kept, summary === undefined)
+  const pick = query.ids === undefined ? undefined : idsPick(query.ids)
+  const src = sources(col, checkVersion(query.version), kept, summary === undefined, pick)
   const scope = scopeFor(ctx, col, query.locale)
+  const cursor = cursorOf(query)
+  const hasFilter = Object.keys(query.where ?? {}).length > 0
   const counted = query.count !== false
-  const peeked = !counted && query.peek === true
+  // A page after a cursor reads one entry past it for `hasNext`: the total is the whole list's.
+  const peeked = cursor !== null || (!counted && query.peek === true)
+  const driver = localeDriver(col, src, scope, query)
   const filter: Filter = { sql: [], params: [] }
-  visible(filter, col, src, scope)
-  whereFilter(filter, col, query.where)
+  // The locale driver reads only the entries that have the locale.
+  if (driver === null) visible(filter, col, src, scope)
+  whereFilter(filter, col, query.where, query.ids !== undefined)
   const match = query.q === undefined ? null : ftsQuery(query.q)
   // A query without tokens matches nothing (it is not "no query").
   if (query.q !== undefined && match === null) {
@@ -1280,52 +1958,214 @@ export function listRead(
       items: [],
       total: counted ? 0 : null,
       hasNext: counted || peeked ? false : null,
+      next: null,
       ...(opts.media ? { media: { rows: [] } } : {}),
     }
     return { statements: [], decode: () => empty }
   }
   if (match !== null) searchFilter(filter, col, src, scope, match)
-  let order = orderBy(col, query.sort)
-  // The page's order over a summary's rows (`summaryListStatement`).
-  let outer = { sql: orderBy(col, query.sort, 's'), params: [] as DbValue[] }
-  const orderParams: DbValue[] = []
-  if (query.ids !== undefined) {
-    const byIds = idsFilter(filter, uniqueIds(query.ids))
-    order = byIds.order
-    orderParams.push(byIds.json)
-    outer = { sql: idsOrder('s'), params: [byIds.json] }
-  }
+  const live = !src.drafted
+  const sort = query.sort ?? DEFAULT_SORT
+  const { key, dir, nulls, nullable } = sortOf(col, sort, live)
+  const ids = query.ids === undefined ? null : uniqueIds(query.ids)
+  // The draft overlay is built over the entries of `ids` alone.
+  if (ids !== null && live) onlyIds(filter, ids)
+  const byIds = ids === null ? null : orderOfIds(ids)
   const { limit, offset } = pageOf({
-    limit: query.limit ?? (query.ids !== undefined ? MAX_LIMIT : undefined),
+    limit: query.limit ?? (byIds !== null ? MAX_LIMIT : undefined),
     offset: query.offset,
   })
-
-  const where = conditions(filter)
+  const source: PageSource = driver ?? {
+    from: `FROM m WHERE ${conditions(filter)}`,
+    params: filter.params,
+    // The main table indexes its dates (with the id); a search selects through its matches.
+    key: {
+      sort: `m.${ident(key)}`,
+      id: 'm.id',
+      dir,
+      nulls,
+      nullable,
+      indexed: SORTABLE_COLUMNS.includes(key) && match === null,
+    },
+    entry: (id) => ({
+      column: `ck.${ident(key)}`,
+      from: 'FROM m ck WHERE ck.id = ?',
+      params: [id],
+    }),
+  }
   const count = counted
     ? [
         ctx.db
-          .prepare(`${src.cte} SELECT COUNT(*) AS n FROM m WHERE ${where}`)
-          .bind(...filter.params),
+          .prepare(`${src.cte} SELECT COUNT(*) AS n ${source.from}`)
+          .bind(...src.params, ...source.params),
       ]
     : []
-  const select = {
-    from: `FROM m WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`,
-    params: [...filter.params, ...orderParams, peeked ? limit + 1 : limit, offset],
+  // A cursor without its key needs its entry, whose key the page reads (`afterCursor`).
+  const entry = cursor !== null && cursor.key === undefined ? source.entry(cursor.id) : null
+  const found =
+    entry === null
+      ? []
+      : [
+          ctx.db
+            .prepare(`${src.cte} SELECT 1 AS found ${entry.from}`)
+            .bind(...src.params, ...entry.params),
+        ]
+  // A search by creation date reads its page in the order of the search index, and always the entry
+  // past it: the total counts entries, and a page is made of keys.
+  const byDate = match !== null && live && ids === null && key === 'created_at' && !hasFilter
+  const pageSize = peeked || byDate ? limit + 1 : limit
+  const search = !byDate
+    ? null
+    : searchPage(
+        col,
+        src,
+        scope,
+        ctx.locales.available,
+        match,
+        source,
+        cursor,
+        pageSize,
+        offset,
+        query.search !== undefined,
+      )
+  let select: Select
+  // The page's order over a summary's rows (`summaryListStatement`).
+  let outer: { sql: string; params: DbValue[] }
+  if (byIds !== null) {
+    select = {
+      from: `${source.from} ORDER BY ${byIds.order} LIMIT ? OFFSET ?`,
+      params: [...source.params, byIds.list, pageSize, offset],
+    }
+    outer = { sql: idsOrder('s'), params: [byIds.list] }
+  } else if (search !== null) {
+    const page = pageByKeys(source.key, search.keys, search.params, true)
+    select = page.select
+    outer = { sql: page.outer, params: [] }
+  } else if (cursor !== null && live) {
+    const after = cursorSelect(source, cursor, pageSize)
+    select = after.select
+    outer = { sql: after.outer, params: [] }
+  } else if (offset > 0 && live) {
+    const covering = coveringSelect(source, pageSize, offset)
+    select = covering.select
+    outer = { sql: covering.outer, params: [] }
+  } else {
+    // The draft version, after a cursor: its ranges in one condition (it has no covering skip).
+    const ranges = cursor === null ? null : anyOf(afterCursor(source, cursor))
+    const after =
+      ranges === null
+        ? { sql: '', params: [] }
+        : { sql: ` AND (${ranges.sql})`, params: ranges.params }
+    select = {
+      from: `${source.from}${after.sql} ORDER BY ${keyOrder(source.key)} LIMIT ? OFFSET ?`,
+      params: [...source.params, ...after.params, pageSize, offset],
+      // The locale driver's page carries its sort key, so a join keeps its order.
+      ...(driver === null
+        ? {}
+        : { columns: `m.*, ${driver.key.sort} AS _sort, ${driver.key.id} AS _sort_id` }),
+    }
+    outer = {
+      sql:
+        driver === null
+          ? keyOrder(source.key, `s.${ident(key)}`, 's.id')
+          : keyOrder(driver.key, 's._sort', 's._sort_id'),
+      params: [],
+    }
   }
+  const end =
+    search === null || search.end === null
+      ? []
+      : [ctx.db.prepare(search.end.sql).bind(...search.end.params)]
+  const extras = [...count, ...found, ...end]
   const read =
     summary === undefined || names === undefined
-      ? viewsRead(ctx, col, src, scope, select, count, opts)
-      : summaryRead(ctx, col, src, scope, names, summary, select, outer, count, opts.media === true)
+      ? viewsRead(ctx, col, src, scope, select, extras, opts)
+      : summaryRead(
+          ctx,
+          col,
+          src,
+          scope,
+          names,
+          summary,
+          select,
+          outer,
+          extras,
+          opts.media === true,
+        )
   return {
     statements: read.statements,
     decode(results) {
-      const { views, extra, media } = read.decode(results)
-      const items = views.slice(0, limit)
+      const { views, rows, extra, media } = read.decode(results)
+      if (entry !== null && (extra[count.length]?.results.length ?? 0) === 0) {
+        throw badRequest(
+          'The entry this cursor points at is no longer in the list: read it again from the first page',
+        )
+      }
       const total = counted ? Number(extra[0]?.results[0]?.n ?? 0) : null
-      const hasNext =
-        total !== null ? offset + items.length < total : peeked ? views.length > limit : null
-      return { items, total, hasNext, ...(media === undefined ? {} : { media }) }
+      const used = media === undefined ? {} : { media }
+      if (search !== null) {
+        const cutAt = end.length === 0 ? undefined : extra.at(-1)?.results[0]
+        const page = keyedPage(query, views, rows, cutAt, limit)
+        return {
+          ...page,
+          total,
+          ...(counted || peeked ? {} : { hasNext: null, next: null }),
+          ...used,
+        }
+      }
+      const items = views.slice(0, limit)
+      const hasNext = peeked
+        ? views.length > limit
+        : total !== null
+          ? offset + items.length < total
+          : null
+      const last = items.at(-1)
+      const next =
+        hasNext === true && byIds === null && last !== undefined
+          ? cursorAt(sort, key, last, rows)
+          : null
+      return { items, total, hasNext, next, ...used }
     },
+  }
+}
+
+/**
+ * The page of a search in date order, from its keys `rows` (one past the page, if there is one) and
+ * the `views` found for them. Where the page goes on is a matter of the keys alone (`searchPage`).
+ * With `end`, the key of the entry the search stopped looking at (`SearchPage.end`), it ends there
+ * unless it is full before: see `ListQuery.search`.
+ */
+function keyedPage(
+  query: ListQuery,
+  views: EntryView[],
+  rows: Row[],
+  end: Row | undefined,
+  limit: number,
+): Pick<ListPage, 'items' | 'hasNext' | 'next'> {
+  const sort = query.sort ?? DEFAULT_SORT
+  const keyOf = (row: Row) => ({ key: String(row._sort), id: String(row._sort_id) })
+  type Key = ReturnType<typeof keyOf>
+  const itemsOf = (keys: Key[]) => {
+    const ids = new Set(keys.map((k) => k.id))
+    return views.filter((view) => ids.has(view.id))
+  }
+  const keys = rows.slice(0, limit).map(keyOf)
+  const last = keys.at(-1)
+  if (end === undefined) {
+    const hasNext = rows.length > limit
+    const next = hasNext && last !== undefined ? encodeCursor({ sort, ...last }) : null
+    return { items: itemsOf(keys), hasNext, next }
+  }
+  const stop = keyOf(end)
+  const before = (k: Key) =>
+    k.key === stop.key
+      ? k.id === stop.id || k.id > stop.id === sort.startsWith('-')
+      : k.key > stop.key === sort.startsWith('-')
+  const full = keys.length === limit && last !== undefined && before(last)
+  return {
+    items: itemsOf(query.search === 'page' ? keys : keys.filter(before)),
+    hasNext: true,
+    next: encodeCursor({ sort, ...(full ? last : stop) }),
   }
 }
 

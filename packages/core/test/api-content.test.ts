@@ -3,16 +3,32 @@ import type { Context } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../src/app'
 import { ANONYMOUS, type Principal } from '../src/auth/principal'
+import { decodeCursor, encodeCursor } from '../src/content/cursor'
 import { defineConfig } from '../src/content/define'
+import { ANONYMOUS_MAX_OFFSET } from '../src/content/indexed'
 import { ConfigError, resolveConfig } from '../src/content/resolve'
+import { boolean, number } from '../src/fields/builders'
 import { resetContent } from './helpers/db'
 import { testConfig } from './helpers/fixture'
 
-/** The fixture, with `projects` readable by anyone. `categories` stays private. */
+/**
+ * The fixture, with `projects` readable by anyone and two fields anonymous requests may filter
+ * on (`featured`, `rating`). `categories` stays private.
+ */
 const input = defineConfig({
   ...testConfig,
   collections: (testConfig.collections ?? []).map((c) =>
-    c.name === 'projects' ? { ...c, access: { read: 'public' } } : c,
+    c.name === 'projects'
+      ? {
+          ...c,
+          access: { read: 'public' },
+          fields: {
+            ...c.fields,
+            featured: boolean({ filterable: true }),
+            rating: number({ filterable: true }),
+          },
+        }
+      : c,
   ),
 })
 const config = resolveConfig(input)
@@ -93,6 +109,39 @@ beforeEach(async () => {
   await resetContent(env.DB, config)
 })
 
+const COMBINATION =
+  'Anonymous requests can use one filter at most, and only with the default sort (-created_at).'
+
+/** The list queries an anonymous request may not make, with the message each answers. */
+const REFUSED: [query: string, message: string][] = [
+  [
+    'where[category]=x',
+    'Anonymous requests can filter only on filterable fields, and "category" is not one. Mark it filterable: true in nilpress.config.ts, then run nilpress migrate generate and apply the migration.',
+  ],
+  [
+    'sort=-updated_at',
+    'Anonymous requests can sort only by created_at or published_at (prefix - for newest first), and "-updated_at" is not one. Use an API token to sort by other fields.',
+  ],
+  ['where[featured]=true&sort=created_at', COMBINATION],
+  ['where[featured]=true&where[rating]=5', COMBINATION],
+  [
+    'count=true',
+    'count=true is not available to anonymous requests: use hasNext and next, or an API token.',
+  ],
+  [
+    `offset=${ANONYMOUS_MAX_OFFSET + 1}`,
+    `offset is at most ${ANONYMOUS_MAX_OFFSET} for anonymous requests: page further with after=<next>.`,
+  ],
+  [
+    'q=oak&where[featured]=true',
+    'Anonymous requests cannot combine q with a filter: use an API token.',
+  ],
+  [
+    'q=oak&sort=published_at',
+    'Anonymous requests cannot combine q with a sort other than created_at (prefix - for newest first): use an API token.',
+  ],
+]
+
 describe('GET /collections/:c', () => {
   it('lists only published entries of the locale to anonymous readers', async () => {
     const live = await createProject({ en: { title: 'Bridge' }, vi: { title: 'Cầu' } })
@@ -101,14 +150,17 @@ describe('GET /collections/:c', () => {
 
     const en = await get('/collections/projects?locale=en')
     expect(en.status).toBe(200)
-    expect(en.body.total).toBe(1)
     expect(en.body.items.map((i: { id: string }) => i.id)).toEqual([live.id])
     expect(en.body.items[0]).toMatchObject({ locale: 'en', fields: { title: 'Bridge' } })
 
     // No locale: the default locale.
-    expect((await get('/collections/projects')).body.total).toBe(1)
+    expect((await get('/collections/projects')).body.items).toHaveLength(1)
     // vi exists only as a draft.
-    expect((await get('/collections/projects?locale=vi')).body).toEqual({ items: [], total: 0 })
+    expect((await get('/collections/projects?locale=vi')).body).toEqual({
+      items: [],
+      hasNext: false,
+      next: null,
+    })
   })
 
   it('requires update or publish permission for drafts', async () => {
@@ -133,10 +185,10 @@ describe('GET /collections/:c', () => {
     })
     await publish(p.id, ['en'])
 
-    expect((await get('/collections/projects?locale=en&q=harbour')).body.total).toBe(1)
+    expect((await get('/collections/projects?locale=en&q=harbour')).body.items).toHaveLength(1)
     const anon = await get('/collections/projects?locale=vi&q=zephyrine')
     expect(anon.status).toBe(200)
-    expect(anon.body).toEqual({ items: [], total: 0 })
+    expect(anon.body).toEqual({ items: [], hasNext: false, next: null })
 
     const editor = await get('/collections/projects?locale=vi&version=draft&q=zephyrine', EDITOR)
     expect(editor.status).toBe(200)
@@ -167,7 +219,7 @@ describe('GET /collections/:c', () => {
     expect(ids(await get('/collections/projects?where[featured]=null'))).toEqual([c.id])
 
     const page = await get('/collections/projects?sort=created_at&limit=1&offset=1')
-    expect(page.body).toMatchObject({ total: 3 })
+    expect(page.body).toMatchObject({ hasNext: true })
     expect(ids(page)).toEqual([b.id])
   })
 
@@ -190,6 +242,171 @@ describe('GET /collections/:c', () => {
       expect(res.status, q).toBe(400)
       expect(res.body.error.code, q).toBe('bad_request')
     }
+  })
+
+  it('anonymous lists answer hasNext and next, never total', async () => {
+    const made: string[] = []
+    for (const title of ['One', 'Two', 'Three']) {
+      const p = await createProject({ en: { title } })
+      await publish(p.id, ['en'])
+      made.push(p.id)
+    }
+    const newest = [...made].reverse()
+    const ids = (r: Result) => r.body.items.map((i: { id: string }) => i.id)
+    const keys = ['hasNext', 'items', 'next']
+
+    const first = await get('/collections/projects?limit=2')
+    expect(first.status).toBe(200)
+    expect(Object.keys(first.body).sort()).toEqual(keys)
+    expect(ids(first)).toEqual(newest.slice(0, 2))
+    expect(first.body.hasNext).toBe(true)
+    expect(typeof first.body.next).toBe('string')
+
+    const last = await get(`/collections/projects?limit=2&after=${first.body.next}`)
+    expect(Object.keys(last.body).sort()).toEqual(keys)
+    expect(ids(last)).toEqual(newest.slice(2))
+    expect(last.body).toMatchObject({ hasNext: false, next: null })
+
+    // count=false asks for what an anonymous list does anyway; a page that ends the list
+    // exactly has no next, and a list of ids has no cursor.
+    for (const query of ['limit=3&count=false', `ids=${made.join(',')}`]) {
+      const page = await get(`/collections/projects?${query}`)
+      expect(Object.keys(page.body).sort(), query).toEqual(keys)
+      expect(page.body.items, query).toHaveLength(3)
+      expect(page.body, query).toMatchObject({ hasNext: false, next: null })
+    }
+  })
+
+  it('anonymous filters, sorts, combinations, count and offset: 400 with the field named', async () => {
+    const p = await createProject({ en: { title: 'Oak table' } }, { featured: true, rating: 5 })
+    await publish(p.id, ['en'])
+    for (const [query, message] of REFUSED) {
+      const anon = await get(`/collections/projects?${query}`)
+      expect(anon.status, query).toBe(400)
+      expect(anon.body.error, query).toEqual({ code: 'bad_request', message })
+      expect((await get(`/collections/projects?${query}`, 'projects.read')).status, query).toBe(200)
+    }
+    const allowed = [
+      'where[featured]=true',
+      'where[featured]=true&sort=-created_at',
+      'where[rating]=5',
+      `offset=${ANONYMOUS_MAX_OFFSET}`,
+      'q=oak',
+      'q=oak&sort=created_at',
+      'sort=created_at',
+      'sort=published_at',
+      'sort=-published_at',
+      // A list of ids is bounded by them, whatever it sorts or filters by.
+      `ids=${p.id}&where[category]=null`,
+    ]
+    for (const query of allowed) {
+      expect((await get(`/collections/projects?${query}`)).status, query).toBe(200)
+    }
+    // A search and a list of ids follow the rules that apply to them.
+    expect((await get('/collections/projects?q=oak&sort=-updated_at')).status).toBe(400)
+    expect((await get('/collections/projects?q=oak&where[category]=x')).status).toBe(400)
+    expect((await get(`/collections/projects?ids=${p.id}&count=true`)).status).toBe(400)
+  })
+
+  it('the anonymous rules apply on the paid platform too', async () => {
+    const paid = createApp(
+      { ...input, platform: 'paid' },
+      {
+        resolvePrincipal: async (c) => principalFromHeader(c),
+        now,
+        // A cache of its own: the other lists of this file are stored in the default one.
+        cache: await caches.open('api-content-paid'),
+      },
+    )
+    for (const [query, message] of REFUSED) {
+      const res = await call('GET', `/collections/projects?${query}`, {}, paid)
+      expect(res.status, query).toBe(400)
+      expect(res.body.error.message, query).toBe(message)
+    }
+    const list = await call('GET', '/collections/projects', {}, paid)
+    expect(list.body).toEqual({ items: [], hasNext: false, next: null })
+  })
+
+  it('pages a signed-in list by next and after', async () => {
+    const made: string[] = []
+    for (const title of ['One', 'Two', 'Three', 'Four', 'Five']) {
+      const p = await createProject({ en: { title } })
+      await publish(p.id, ['en'])
+      made.push(p.id)
+    }
+    const newest = [...made].reverse()
+    const seen: string[] = []
+    let path = '/collections/projects?limit=2'
+    for (const expected of [newest.slice(0, 2), newest.slice(2, 4), newest.slice(4)]) {
+      const page = await get(path, 'projects.read')
+      expect(page.status, path).toBe(200)
+      expect(Object.keys(page.body).sort(), path).toEqual(['hasNext', 'items', 'next', 'total'])
+      expect(page.body.total, path).toBe(5)
+      expect(
+        page.body.items.map((i: { id: string }) => i.id),
+        path,
+      ).toEqual(expected)
+      seen.push(...expected)
+      expect(page.body.hasNext, path).toBe(seen.length < 5)
+      if (!page.body.hasNext) expect(page.body.next).toBeNull()
+      path = `/collections/projects?limit=2&after=${page.body.next}`
+    }
+    // Without the total, hasNext and next still tell whether and where the list goes on.
+    const uncounted = await get('/collections/projects?limit=4&count=false', 'projects.read')
+    expect(uncounted.body).toMatchObject({ total: null, hasNext: true })
+    expect(typeof uncounted.body.next).toBe('string')
+  })
+
+  it("cursors: another sort's, a malformed one and one with offset or ids answer 400; an edited one only moves the page", async () => {
+    const made: string[] = []
+    for (const title of ['One', 'Two', 'Three', 'Four', 'Five']) {
+      const p = await createProject({ en: { title } })
+      await publish(p.id, ['en'])
+      made.push(p.id)
+    }
+    const newest = [...made].reverse()
+    const first = await get('/collections/projects?limit=2', EDITOR)
+    const next = first.body.next as string
+    expect(typeof next).toBe('string')
+
+    const refused = async (query: string, message: string) => {
+      const res = await get(`/collections/projects?${query}`, EDITOR)
+      expect(res.status, query).toBe(400)
+      expect(res.body.error, query).toEqual({ code: 'bad_request', message })
+    }
+    await refused(
+      `sort=created_at&after=${next}`,
+      'This cursor belongs to sort "-created_at", not "created_at"',
+    )
+    await refused('after=abc', 'Malformed cursor')
+    await refused(`after=${'a'.repeat(600)}`, 'Malformed cursor')
+    const cursor = decodeCursor(next)
+    const v2 = btoa(JSON.stringify({ v: 2, s: cursor.sort, k: cursor.key, i: cursor.id }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    await refused(`after=${v2}`, 'Malformed cursor')
+    await refused(`after=${next}&offset=20`, 'after cannot be combined with offset or ids')
+    await refused(
+      `locale=*&after=${next}`,
+      'after is not available with locale=*: page the admin list with offset',
+    )
+    // offset=0 is no offset.
+    const zero = await get(`/collections/projects?limit=2&offset=0&after=${next}`, EDITOR)
+    expect(zero.body.items.map((i: { id: string }) => i.id)).toEqual(newest.slice(2, 4))
+    await refused(
+      `after=${next}&ids=${made.join(',')}`,
+      'after cannot be combined with offset or ids',
+    )
+
+    // A cursor edited to point at another entry is no error: the page starts after that entry.
+    const third = newest[2] as string
+    const doc = await get(`/collections/projects/${third}`, EDITOR)
+    const edited = encodeCursor({ sort: '-created_at', key: doc.body.createdAt, id: third })
+    const moved = await get(`/collections/projects?limit=2&after=${edited}`, EDITOR)
+    expect(moved.status).toBe(200)
+    expect(moved.body.items.map((i: { id: string }) => i.id)).toEqual(newest.slice(3, 5))
+    expect(moved.body).toMatchObject({ hasNext: false, next: null })
   })
 
   it('q with NUL is a 400', async () => {

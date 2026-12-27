@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
-import { readdir, readFile } from 'node:fs/promises'
+import { cp, mkdtemp, readdir, readFile, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { PassThrough } from 'node:stream'
@@ -8,11 +9,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Io } from '../src/cli.ts'
 import {
   type FakeWrangler,
+  FIXTURES,
   fakeWrangler,
   makeProject,
   runCli,
   type TempProject,
 } from './helpers/project.ts'
+import { STARTER } from './helpers/seed.ts'
 
 const projects: TempProject[] = []
 async function site() {
@@ -208,6 +211,90 @@ describe('nilpress migrate generate', () => {
     expect(apply.stderr).toContain('-- MANUAL:')
     const calls = await wrangler.calls()
     expect(calls.some((c) => c.argv.includes('migrations'))).toBe(false)
+  })
+})
+
+/**
+ * A site made from the starter before its row-scaling migration: today's config, with the
+ * migrations before `0007` and the snapshot they left (`fixtures/starter-previous-snapshot.json`).
+ */
+describe('nilpress migrate generate on the previous starter', () => {
+  const FIRST_NEW = '0007'
+  let dir = ''
+  afterEach(() => rm(dir, { recursive: true, force: true }))
+
+  it('generate on the previous starter snapshot writes one migration with the sort indexes, the copies, the counters and their backfills, and the index warning', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'nilpress-cli-starter-'))
+    for (const name of ['nilpress.config.ts', 'package.json', 'wrangler.jsonc', 'migrations-aux']) {
+      await cp(join(STARTER, name), join(dir, name), { recursive: true })
+    }
+    await symlink(join(STARTER, 'node_modules'), join(dir, 'node_modules'), 'dir')
+    const old = (await readdir(join(STARTER, 'migrations')))
+      .filter((f) => f.endsWith('.sql') && f < FIRST_NEW)
+      .sort()
+    for (const f of old) await cp(join(STARTER, 'migrations', f), join(dir, 'migrations', f))
+    await cp(
+      join(FIXTURES, 'starter-previous-snapshot.json'),
+      join(dir, 'migrations/_snapshot.json'),
+    )
+    const aux = await readdir(join(dir, 'migrations-aux'))
+
+    const r = await runCli(['migrate', 'generate', '--name', 'row-scaling'], { cwd: dir })
+    expect(r.stderr).toBe('')
+    expect(r.code).toBe(0)
+    const file = `${FIRST_NEW}_row-scaling.sql`
+    const files = (await readdir(join(dir, 'migrations'))).filter((f) => f.endsWith('.sql')).sort()
+    expect(files).toEqual([...old, file])
+    expect(await readdir(join(dir, 'migrations-aux'))).toEqual(aux)
+
+    const sql = await readFile(join(dir, 'migrations', file), 'utf8')
+    const at = (part: string) => {
+      expect(sql).toContain(part)
+      return sql.indexOf(part)
+    }
+    const table = at('CREATE TABLE IF NOT EXISTS np_counters ')
+    const column = at('ALTER TABLE c_projects_locales ADD COLUMN "main__created_at" TEXT;')
+    const copies = at('UPDATE c_projects_locales SET main__created_at = (SELECT created_at')
+    const counters = at("INSERT INTO np_counters (collection, key, n) SELECT 'projects'")
+    const copyIndex = at('CREATE INDEX IF NOT EXISTS ix_c_projects_locales__locale_main__created')
+    at('CREATE INDEX IF NOT EXISTS ix_c_projects__created_at_id ON c_projects ')
+    at('CREATE INDEX IF NOT EXISTS ix_c_projects__featured_created_at_id ON c_projects ')
+    // Filled once the columns and the table exist, and before the indexes on the columns do.
+    expect([table, column, copies, counters, copyIndex]).toEqual(
+      [table, column, copies, counters, copyIndex].sort((a, b) => a - b),
+    )
+
+    // The warnings are in the file and in the output.
+    const indexes = sql.match(/^CREATE INDEX /gm)?.length
+    for (const warning of [
+      `new indexes on existing tables (${indexes}): creating one writes about one row per row`,
+      'fills copied columns: writes one row per row of c_projects_locales',
+    ]) {
+      expect(sql).toContain(`-- WARNING: ${warning}`)
+      expect(r.stdout).toContain(warning)
+    }
+    expect(sql).not.toContain('-- MANUAL:')
+    expect(sql).not.toContain('-- nilpress: destructive')
+
+    // It applies after the earlier migrations, on a database that holds an entry.
+    const db = new DatabaseSync(':memory:')
+    for (const f of old) db.exec(await readFile(join(dir, 'migrations', f), 'utf8'))
+    db.exec(
+      "INSERT INTO c_projects (id, created_at, published_at) VALUES ('p1', 'c', 'p');" +
+        "INSERT INTO c_projects_locales (entry_id, locale) VALUES ('p1', 'en')",
+    )
+    db.exec(sql)
+    expect(
+      db
+        .prepare('SELECT main__created_at AS c, main__published_at AS p FROM c_projects_locales')
+        .get(),
+    ).toEqual({ c: 'c', p: 'p' })
+    expect(
+      db
+        .prepare("SELECT key FROM np_counters WHERE collection = 'projects' AND n = 1 ORDER BY key")
+        .all(),
+    ).toEqual([{ key: 'locale:en' }, { key: 'published' }, { key: 'total' }])
+    db.close()
   })
 })
 
@@ -590,7 +677,34 @@ describe('renames and removals', () => {
     const sql = await p.read('migrations/0003_schema-update.sql')
     expect(sql).toContain("DELETE FROM np_entry_paths WHERE collection = 'notes';")
     expect(sql).toContain("DELETE FROM np_media_usage WHERE collection = 'notes';")
+    expect(sql).toContain("DELETE FROM np_counters WHERE collection = 'notes';")
+    expect(sql).toContain("DELETE FROM np_counter_recounts WHERE collection = 'notes';")
     expect(sql.indexOf('np_entry_paths')).toBeLessThan(sql.indexOf('DROP TABLE IF EXISTS c_notes;'))
+  })
+
+  it('a rename in the migration that creates the counters table runs, and fills them', async () => {
+    const p = await site()
+    await generated(p)
+    // The site as a version without the counters left it.
+    const initial = (await p.read('migrations/0001_initial-schema.sql'))
+      .split('\n')
+      .filter((line) => !line.includes('np_counter'))
+      .join('\n')
+    const snap = JSON.parse(await p.read('migrations/_snapshot.json'))
+    snap.tables = snap.tables.filter((t: { name: string }) => !t.name.startsWith('np_counter'))
+    await p.write('migrations/_snapshot.json', JSON.stringify(snap))
+    await renameServices(p)
+    await p.write('migrations/renames.json', '{ "collections": { "services": "offerings" } }\n')
+    const r = await generated(p)
+    expect(r.code).toBe(0)
+    const db = new DatabaseSync(':memory:')
+    db.exec(initial)
+    db.exec("INSERT INTO c_services (id) VALUES ('e1')")
+    db.exec(await p.read('migrations/0002_schema-update.sql'))
+    expect(
+      db.prepare("SELECT collection, n FROM np_counters WHERE key = 'total' AND n > 0").all(),
+    ).toEqual([{ collection: 'offerings', n: 1 }])
+    db.close()
   })
 })
 

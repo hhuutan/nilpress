@@ -16,7 +16,8 @@ export function workerEntrySource(cacheVersion: string): string {
 /**
  * The source of `.nilpress/dev-worker.ts`, the entry of `nilpress dev`. Nothing is cached (every
  * public response is a MISS, so an edit shows on reload) and there is no purge client, so a
- * production `NILPRESS_PURGE_TOKEN` in `.dev.vars` can never purge the live zone.
+ * production `NILPRESS_PURGE_TOKEN` in `.dev.vars` can never purge the live zone. Development
+ * mode is on, so theme reads that may scan are warned about.
  */
 export function devEntrySource(): string {
   return [
@@ -30,7 +31,7 @@ export function devEntrySource(): string {
     '  put: async () => {},',
     '  delete: async () => false,',
     '} as unknown as Cache',
-    "export default createWorker(config, { assetManifest, cacheVersion: 'dev', cache: noCache, purgeClient: null })",
+    "export default createWorker(config, { assetManifest, cacheVersion: 'dev', cache: noCache, purgeClient: null, dev: true })",
     '',
   ].join('\n')
 }

@@ -291,7 +291,9 @@ export default defineTheme({
               <button type="submit">{ctx.t('search_button')}</button>
             </form>
             {q !== '' ? <h2>{fill(ctx.t('search_results'), { q })}</h2> : null}
-            {q !== '' && results.length === 0 ? <p>{ctx.t('search_none')}</p> : null}
+            {q !== '' && results.length === 0 ? (
+              <p>{ctx.t(data.more === true ? 'search_more' : 'search_none')}</p>
+            ) : null}
             <ul class="results">
               {results.map((hit) => (
                 <li>

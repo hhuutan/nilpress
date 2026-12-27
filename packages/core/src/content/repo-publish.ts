@@ -1,8 +1,17 @@
 import type { FieldError } from '../fields/types'
 import { validateFields } from '../fields/validate'
-import { ftsRowIds } from './fts'
+import { deleteFtsRows, ftsRowIds } from './fts'
 import type { ResolvedCollection } from './resolve'
-import { type DbValue, type EntryState, emptyState, liveOnly, pickFields, type Row } from './rows'
+import {
+  type DbValue,
+  type EntryState,
+  emptyState,
+  LOCALE_SORT_COPY_COLUMNS,
+  liveLocaleCopies,
+  liveOnly,
+  pickFields,
+  type Row,
+} from './rows'
 import { insertRowIfAbsent, replaceRelation, type SqlCondition, updateRows, upsertRow } from './sql'
 import {
   type ContentEvent,
@@ -11,6 +20,16 @@ import {
   RepoError,
   type WriteOptions,
 } from './types'
+
+/**
+ * An entry as the public sees it (`live`, from its live rows only) and as the admin does (`draft`,
+ * the draft over the live version); `null` without rows for it. Without a draft they are one
+ * object. Not to be changed: a write indexes them, reads the media they use and returns `draft`.
+ */
+export interface EntryDocuments {
+  live: EntryDocument | null
+  draft: EntryDocument | null
+}
 
 /** What the publication operations need from ContentRepo. Internal, not public API. */
 export interface RepoInternals {
@@ -25,10 +44,18 @@ export interface RepoInternals {
    */
   loadState(col: ResolvedCollection, id: string, opts?: { live?: boolean }): Promise<EntryState>
   toDocument(col: ResolvedCollection, state: EntryState): EntryDocument | null
-  /** The FTS statements of version `v`; with `when`, they only act while it holds. */
+  /** Both documents of `state` (`EntryDocuments`): a write makes those of its `next` once. */
+  toDocuments(col: ResolvedCollection, state: EntryState): EntryDocuments
+  /**
+   * The FTS statements that turn the rows version `v` has in `prev` (as it was read) into those of
+   * `next`, whose document in that version is `doc` (`null`: it has none); with `when`, they only
+   * act while it holds.
+   */
   ftsStatements(
     col: ResolvedCollection,
-    state: EntryState,
+    prev: EntryState,
+    next: EntryState,
+    doc: EntryDocument | null,
     v: 'live' | 'draft',
     when?: SqlCondition,
   ): D1PreparedStatement[]
@@ -40,12 +67,17 @@ export interface RepoInternals {
   /**
    * Run one batch (plus the `extraStatements` of `event`), then emit `event`. A unique-slug
    * violation becomes `RepoError('slug_taken')` (checked against `next`, the state after the
-   * write). With `read`, a failed `staleGuard` becomes `stale_entry` with the values that won.
+   * write). The batch fails when the stored rows no longer count as `prev`, the state the write
+   * read, and moves the collection's counters from there to `next` (a singleton has none). `docs`
+   * are the documents of `next`. With `read`, that and a failed `staleGuard` become `stale_entry`
+   * with the values that won.
    */
   commit(
     col: ResolvedCollection,
     stmts: D1PreparedStatement[],
+    prev: EntryState,
     next: EntryState,
+    docs: EntryDocuments,
     event: ContentEvent,
     read?: string | null,
   ): Promise<void>
@@ -71,6 +103,42 @@ function without<T>(record: Record<string, T>, keys: string[]): Record<string, T
   return Object.fromEntries(Object.entries(record).filter(([k]) => !keys.includes(k)))
 }
 
+/**
+ * Keeps the copied sort columns of the entry's live locale rows equal to its live main row after
+ * a write: each live locale row of `state` that the write does not rewrite itself (`rewritten`)
+ * and whose stored copies differ from that row gets them in the same batch, and so does its row
+ * in `next.liveLocales`. That covers a write that changes the main row's `created_at` or
+ * `published_at`, and heals a row written without its copies (by a Worker that ran before the
+ * migration that added them). Nothing when every row agrees, the entry has no live main row
+ * after the write, or its table has no copies.
+ */
+export function syncLocaleCopies(
+  db: D1Database,
+  col: ResolvedCollection,
+  state: EntryState,
+  next: EntryState,
+  rewritten: string[],
+): D1PreparedStatement[] {
+  if (next.liveMain === null) return []
+  const after = liveLocaleCopies(col, next.liveMain)
+  const keys = Object.keys(after)
+  if (keys.length === 0) return []
+  const others = Object.entries(state.liveLocales)
+    .filter(([l, row]) => !rewritten.includes(l) && keys.some((k) => (row[k] ?? null) !== after[k]))
+    .map(([l]) => l)
+  if (others.length === 0) return []
+  for (const locale of others) {
+    const row = next.liveLocales[locale]
+    if (row !== undefined) next.liveLocales[locale] = { ...row, ...after }
+  }
+  return [
+    updateRows(db, col.tables.locales, after, {
+      sql: 'entry_id = ? AND locale IN (SELECT value FROM json_each(?))',
+      params: [state.id, JSON.stringify(others)],
+    }),
+  ]
+}
+
 function badRequest(message: string): RepoError {
   return new RepoError('bad_request', message)
 }
@@ -93,8 +161,19 @@ async function loadDraftable(
 }
 
 /** The `updated_at` the stale guard checks: the draft main row's if present, else the live one's. */
-const readVersion = (state: EntryState): string | null =>
+export const readVersion = (state: EntryState): string | null =>
   str((state.draftMain ?? state.liveMain)?.updated_at)
+
+/**
+ * The `updated_at` a write gives the entry it read as `state`: `now`, or the millisecond after the
+ * version it read when `now` is not later than that (two writes in one millisecond, a clock that
+ * stands still or is behind). The stale guard compares versions for equality, so successive
+ * writes must not come back to one. `now` when there is no version, or one that is no date.
+ */
+export function newVersion(now: string, state: EntryState): string {
+  const read = Date.parse(readVersion(state) ?? '')
+  return Number.isNaN(read) || Date.parse(now) > read ? now : new Date(read + 1).toISOString()
+}
 
 /**
  * Run the batch of an action on an entry read as `state`, failing with `stale_entry` if any
@@ -106,10 +185,12 @@ function commitGuarded(
   state: EntryState,
   stmts: D1PreparedStatement[],
   next: EntryState,
+  docs: EntryDocuments,
   event: ContentEvent,
 ): Promise<void> {
   const read = readVersion(state)
-  return ctx.commit(col, [ctx.staleGuard(col, state.id, read), ...stmts], next, event, read)
+  const guarded = [ctx.staleGuard(col, state.id, read), ...stmts]
+  return ctx.commit(col, guarded, state, next, docs, event, read)
 }
 
 async function loadExisting(
@@ -148,21 +229,22 @@ function deleteDraftRelation(col: ResolvedCollection, db: D1Database, table: str
 }
 
 /**
- * Delete both FTS versions of the entry and re-index them from `next`. The draft version is only
- * rebuilt while no save has landed since `state` was read (such a save indexed its own draft),
- * so these statements go first in the batch.
+ * Delete both FTS versions of the entry and re-index them from `next` (its documents: `docs`). The
+ * draft version is only rebuilt while no save has landed since `state` was read (such a save
+ * indexed its own draft), so these statements go first in the batch.
  */
 function ftsRebuild(
   ctx: RepoInternals,
   col: ResolvedCollection,
   state: EntryState,
   next: EntryState,
+  docs: EntryDocuments,
 ): D1PreparedStatement[] {
   // Draft rows index the draft overlay, and only while a draft exists.
-  const draftView = next.draftMain !== null ? next : emptyState(next.id)
+  const draft = next.draftMain !== null ? docs.draft : null
   return [
-    ...ctx.ftsStatements(col, liveOnly(next), 'live'),
-    ...ctx.ftsStatements(col, draftView, 'draft', draftUnchanged(col, state)),
+    ...ctx.ftsStatements(col, state, next, docs.live, 'live'),
+    ...ctx.ftsStatements(col, state, next, draft, 'draft', draftUnchanged(col, state)),
   ]
 }
 
@@ -240,7 +322,7 @@ export async function publishEntry(
   if (errors.length > 0) throw new RepoError('validation_failed', 'Invalid entry', errors)
 
   const { db } = ctx
-  const now = ctx.now()
+  const now = newVersion(ctx.now(), state)
   const t = col.tables
   const draftMainTable = t.draftMain as string
   const draftLocalesTable = t.draftLocales as string
@@ -279,12 +361,20 @@ export async function publishEntry(
         writes.push(deleteDraftRelation(col, db, r.draft, id))
       }
     }
+  } else {
+    // Draft locale rows alone (left by a write race of an earlier version): the live main row
+    // carries the entry's version, so it moves with them.
+    const version = { updated_at: now, updated_by: actor }
+    next.liveMain = { ...(state.liveMain as Row), ...version }
+    writes.push(updateRows(db, t.main, version, { sql: 'id = ?', params: [id] }))
   }
 
   next.liveLocales = { ...state.liveLocales }
+  // Every live locale row carries the live main row's sort columns.
+  const copies = liveLocaleCopies(col, next.liveMain)
   for (const locale of toPublish) {
     const draft = state.draftLocales[locale] as Values
-    const row = { ...draft, updated_at: now, published_at: now }
+    const row = { ...draft, updated_at: now, published_at: now, ...copies }
     next.liveLocales[locale] = row
     writes.push(
       upsertRow(db, t.locales, LOCALE_KEY, row),
@@ -296,21 +386,27 @@ export async function publishEntry(
     )
   }
   next.draftLocales = without(state.draftLocales, toPublish)
+  // A first publish time set now (an entry stored without one) reaches the other live rows,
+  // and so do copies a row is missing.
+  writes.push(...syncLocaleCopies(db, col, state, next, toPublish))
 
-  await commitGuarded(ctx, col, state, [...ftsRebuild(ctx, col, state, next), ...writes], next, {
+  const docs = ctx.toDocuments(col, next)
+  const stmts = [...ftsRebuild(ctx, col, state, next, docs), ...writes]
+  await commitGuarded(ctx, col, state, stmts, next, docs, {
     type: 'entry.afterPublish',
     collection: col.name,
     id,
     locales: listed,
     actor,
   })
-  return ctx.toDocument(col, next) as EntryDocument
+  return docs.draft as EntryDocument
 }
 
 /**
  * Take `locales` offline, keeping their content as drafts. A write that landed on the entry since
- * it was read fails the unpublish with `stale_entry`. Once no locale is live, the draft main row
- * keeps the first publish time.
+ * it was read fails the unpublish with `stale_entry`. The draft main row, new or not, gets a new
+ * `updated_at`: the unpublish may add draft locale rows beside it, which a write that read the
+ * entry before must not miss. Once no locale is live, that row keeps the first publish time.
  */
 export async function unpublishEntry(
   ctx: RepoInternals,
@@ -331,7 +427,7 @@ export async function unpublishEntry(
   }
 
   const { db } = ctx
-  const now = ctx.now()
+  const now = newVersion(ctx.now(), state)
   const t = col.tables
   const draftMainTable = t.draftMain as string
   const next: EntryState = { ...state, draftLocales: { ...state.draftLocales } }
@@ -358,24 +454,22 @@ export async function unpublishEntry(
       writes.push(...replaceRelation(db, r.draft, id, state.liveRelations[field] ?? [], noDraft))
     }
     writes.push(insertRowIfAbsent(db, draftMainTable, next.draftMain as Values))
-  } else if (goesOffline) {
-    const publishedAt = (state.liveMain?.published_at ?? null) as DbValue
-    next.draftMain = {
-      ...state.draftMain,
-      published_at: state.draftMain.published_at ?? publishedAt,
+  } else {
+    const changed: Values = { updated_at: now, updated_by: actor }
+    if (goesOffline) {
+      changed.published_at = (state.draftMain.published_at ??
+        state.liveMain?.published_at ??
+        null) as DbValue
     }
-    writes.push(
-      db
-        .prepare(
-          `UPDATE ${draftMainTable} SET published_at = COALESCE(published_at, ?) WHERE id = ?`,
-        )
-        .bind(publishedAt, id),
-    )
+    next.draftMain = { ...state.draftMain, ...changed }
+    writes.push(updateRows(db, draftMainTable, changed, { sql: 'id = ?', params: [id] }))
   }
 
   for (const locale of listed) {
     if (state.draftLocales[locale] === undefined) {
-      const row = { ...omit(state.liveLocales[locale] as Row, ['published_at']), updated_at: now }
+      // The draft table has no publish time and no copied sort columns.
+      const live = state.liveLocales[locale] as Row
+      const row = { ...omit(live, ['published_at', ...LOCALE_SORT_COPY_COLUMNS]), updated_at: now }
       next.draftLocales[locale] = row
       writes.push(insertRowIfAbsent(db, t.draftLocales as string, row))
     }
@@ -384,6 +478,7 @@ export async function unpublishEntry(
     )
   }
   next.liveLocales = without(state.liveLocales, listed)
+  if (!goesOffline) writes.push(...syncLocaleCopies(db, col, state, next, listed))
 
   if (goesOffline) {
     next.liveMain = null
@@ -392,14 +487,16 @@ export async function unpublishEntry(
     for (const r of Object.values(t.relations)) writes.push(...replaceRelation(db, r.live, id, []))
   }
 
-  await commitGuarded(ctx, col, state, [...ftsRebuild(ctx, col, state, next), ...writes], next, {
+  const docs = ctx.toDocuments(col, next)
+  const stmts = [...ftsRebuild(ctx, col, state, next, docs), ...writes]
+  await commitGuarded(ctx, col, state, stmts, next, docs, {
     type: 'entry.afterUnpublish',
     collection: col.name,
     id,
     locales: listed,
     actor,
   })
-  return ctx.toDocument(col, next)
+  return docs.draft
 }
 
 /**
@@ -448,14 +545,16 @@ export async function discardEntryDraft(
     )
   }
 
-  await commitGuarded(ctx, col, state, [...ftsRebuild(ctx, col, state, next), ...writes], next, {
+  const docs = ctx.toDocuments(col, next)
+  const stmts = [...ftsRebuild(ctx, col, state, next, docs), ...writes]
+  await commitGuarded(ctx, col, state, stmts, next, docs, {
     type: 'entry.afterSave',
     collection: col.name,
     id,
     locales: discarded,
     actor,
   })
-  return ctx.toDocument(col, next) as EntryDocument
+  return docs.draft as EntryDocument
 }
 
 export async function requestEntryReview(
@@ -474,14 +573,18 @@ export async function requestEntryReview(
     sql: 'id = ?',
     params: [id],
   })
-  await ctx.commit(col, [stmt], next, {
+  const event: ContentEvent = {
     type: 'entry.reviewRequested',
     collection: col.name,
     id,
     locales,
     actor,
-  })
-  return ctx.toDocument(col, next) as EntryDocument
+  }
+  // No stale guard: a save that landed since the read is reviewed too, unless it changed what
+  // the entry counts as (the counters move from the state read here).
+  const docs = ctx.toDocuments(col, next)
+  await ctx.commit(col, [stmt], state, next, docs, event, readVersion(state))
+  return docs.draft as EntryDocument
 }
 
 /** Delete every row of the entry; a write that landed since it was read fails with `stale_entry`. */
@@ -504,13 +607,7 @@ export async function deleteEntry(
   const del = (table: string | null, key: string) =>
     table === null ? [] : [ctx.db.prepare(`DELETE FROM ${table} WHERE ${key} = ?`).bind(id)]
   const fts =
-    t.fts === null
-      ? []
-      : [
-          ctx.db
-            .prepare(`DELETE FROM ${t.fts} WHERE rowid IN (SELECT value FROM json_each(?))`)
-            .bind(JSON.stringify(ftsRowIds(id, ctx.locales))),
-        ]
+    t.fts === null ? [] : [deleteFtsRows(ctx.db, t.fts, id, ftsRowIds(state, ctx.locales))]
   const stmts = [
     ...byId.flatMap((table) => del(table, 'id')),
     ...byEntry.flatMap((table) => del(table, 'entry_id')),
@@ -519,7 +616,8 @@ export async function deleteEntry(
   const locales = sorted([...Object.keys(state.liveLocales), ...Object.keys(state.draftLocales)])
   // Its paths go offline in the same batch.
   const gone: EntryState = { ...emptyState(id), ...(state.paths ? { paths: state.paths } : {}) }
-  await commitGuarded(ctx, col, state, stmts, gone, {
+  const docs: EntryDocuments = { live: null, draft: null }
+  await commitGuarded(ctx, col, state, stmts, gone, docs, {
     type: 'entry.afterDelete',
     collection: col.name,
     id,

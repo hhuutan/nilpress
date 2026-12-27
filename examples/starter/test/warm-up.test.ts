@@ -1,7 +1,25 @@
 import { createWorker, warmUpOf } from '@nilpress/core'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import input from '../nilpress.config'
 import { MANIFEST } from './helpers/seed'
+
+/** What each warmed request was answered, by path and query. */
+const answers = vi.hoisted(() => new Map<string, Promise<string>>())
+vi.mock('../../../packages/core/src/app', async (importOriginal) => {
+  const app = await importOriginal<typeof import('../../../packages/core/src/app')>()
+  const createWarmUpApp: typeof app.createWarmUpApp = (...args) => {
+    const warm = app.createWarmUpApp(...args)
+    const answer = warm.fetch
+    warm.fetch = async (req, ...rest) => {
+      const res = await answer(req, ...rest)
+      const { pathname, search } = new URL(req.url)
+      answers.set(pathname + search, res.clone().text())
+      return res
+    }
+    return warm
+  }
+  return { ...app, createWarmUpApp }
+})
 
 it('warms every hot request of the starter at startup, each answered as on real data', async () => {
   const report = await warmUpOf(createWorker(input, { assetManifest: MANIFEST }))
@@ -48,5 +66,32 @@ it('warms every hot request of the starter at startup, each answered as on real 
     'cron.tick:uploads.sweep SCHEDULED * * * * * null',
     'cron.tick:uploads.sweep SCHEDULED * * * * * null',
     'cron.tick:audit.prune SCHEDULED * * * * * null',
+    'cron.tick:counters.recount SCHEDULED * * * * * null',
   ])
+  // A status says nothing of a body: a page of no entries is a 200 too.
+  const count = async (path: string, item: RegExp) =>
+    ((await answers.get(path))?.match(item) ?? []).length
+  const items = async (path: string) => JSON.parse((await answers.get(path)) ?? '{}').items?.length
+  expect({
+    list: await count('/projects', /<article/g),
+    related: await count('/projects/warm-up-1', /<article/g),
+    home: await count('/', /<article/g),
+    search: await count('/search?q=example', /<li><a href="\/projects\/warm-up-\d">/g),
+    translatedRelated: await count('/vi/du-an/warm-up-1', /<article/g),
+    sitemap: await count('/sitemap-projects-en-1.xml', /<loc>/g),
+    feed: await count('/feed.xml', /<entry>/g),
+    api: await items('/api/v1/collections/projects?limit=10'),
+    adminList: await items('/api/v1/collections/projects?limit=20&version=draft'),
+  }).toEqual({
+    list: 2,
+    related: 2,
+    home: 2,
+    search: 2,
+    translatedRelated: 2,
+    sitemap: 2,
+    // The other entry is marked noindex.
+    feed: 1,
+    api: 2,
+    adminList: 2,
+  })
 })

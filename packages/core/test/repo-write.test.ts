@@ -6,7 +6,7 @@ import { resolveConfig } from '../src/content/resolve'
 import { type ContentEvent, type EntryDocument, RepoError } from '../src/content/types'
 import type { RichTextDoc } from '../src/richtext/types'
 import { newId } from '../src/util/id'
-import { applySchema } from './helpers/db'
+import { applySchema, resetContent } from './helpers/db'
 import { testConfig } from './helpers/fixture'
 
 vi.mock('../src/util/id', async (importOriginal) => {
@@ -240,6 +240,153 @@ describe('ContentRepo.update (drafts)', () => {
   })
 })
 
+describe('locale sort copies', () => {
+  // Rows other tests wrote in SQL carry no copies.
+  beforeEach(async () => {
+    await resetContent(env.DB, config)
+  })
+
+  /** Live locale rows whose copies differ from their entry's live main row, in either table. */
+  async function stale(): Promise<number> {
+    let n = 0
+    for (const table of ['c_projects', 'c_categories']) {
+      const bad = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM ${table}_locales l JOIN ${table} m ON m.id = l.entry_id ` +
+          'WHERE l.main__created_at IS NOT m.created_at OR l.main__published_at IS NOT m.published_at',
+      ).first<{ n: number }>()
+      n += bad?.n ?? 0
+    }
+    return n
+  }
+
+  /** The live locales of `id` in `table`, sorted. */
+  async function liveLocales(table: string, id: string): Promise<string[]> {
+    const { results } = await env.DB.prepare(
+      `SELECT locale FROM ${table}_locales WHERE entry_id = ? ORDER BY locale`,
+    )
+      .bind(id)
+      .all<{ locale: string }>()
+    return results.map((r) => r.locale)
+  }
+
+  it("live locale rows carry their entry's created_at and published_at through every write", async () => {
+    const { repo } = setup()
+    const step = async (name: string, table: string, id: string, locales: string[]) => {
+      expect(await liveLocales(table, id), name).toEqual(locales)
+      expect(await stale(), name).toBe(0)
+    }
+
+    const created = await repo.create(
+      'projects',
+      { data: { featured: true }, locales: { en: { title: 'Oak' }, vi: { title: 'Gỗ sồi' } } },
+      'u1',
+    )
+    const id = created.id
+    await step('create', 'c_projects', id, [])
+    const first = await repo.publish('projects', id, ['en'], 'u1')
+    await step('publish en', 'c_projects', id, ['en'])
+    await repo.update('projects', id, { data: { featured: false } }, 'u1')
+    await repo.publish('projects', id, ['vi'], 'u1')
+    await step('publish vi with a shared change', 'c_projects', id, ['en', 'vi'])
+    await repo.unpublish('projects', id, ['vi'], 'u1')
+    await step('unpublish vi', 'c_projects', id, ['en'])
+    await repo.unpublish('projects', id, 'all', 'u1')
+    await step('unpublish all', 'c_projects', id, [])
+    const republished = await repo.publish('projects', id, 'all', 'u1')
+    // The first publish time, kept while the entry was offline.
+    expect(republished.publishedAt).toBe(first.publishedAt)
+    await step('republish', 'c_projects', id, ['en', 'vi'])
+    await repo.update('projects', id, { locales: { en: { title: 'Oak, again' } } }, 'u1')
+    await repo.discardDraft('projects', id, 'u1')
+    await step('discard a draft', 'c_projects', id, ['en', 'vi'])
+
+    const category = await repo.create(
+      'categories',
+      { locales: { en: { name: 'Kitchens' } } },
+      null,
+    )
+    await step('create without drafts', 'c_categories', category.id, ['en'])
+    await repo.update('categories', category.id, { locales: { vi: { name: 'Nhà bếp' } } }, null)
+    await step('a save without drafts', 'c_categories', category.id, ['en', 'vi'])
+  })
+
+  /**
+   * A Worker that ran before the migration that added the copies writes live locale rows without
+   * them. The entry's next live write fills them in, on the rows it leaves alone too.
+   */
+  it('a live locale row written without its copies is healed by the next save, publish or unpublish', async () => {
+    const { repo } = setup()
+    const forget = (table: string, id: string, locale: string) =>
+      env.DB.prepare(
+        `UPDATE ${table}_locales SET main__created_at = NULL, main__published_at = NULL ` +
+          'WHERE entry_id = ? AND locale = ?',
+      )
+        .bind(id, locale)
+        .run()
+
+    const category = await repo.create(
+      'categories',
+      { locales: { en: { name: 'Kitchens' }, vi: { name: 'Nhà bếp' } } },
+      null,
+    )
+    await forget('c_categories', category.id, 'vi')
+    expect(await stale()).toBe(1)
+    await repo.update('categories', category.id, { locales: { en: { name: 'Baths' } } }, null)
+    expect(await stale(), 'a save without drafts').toBe(0)
+
+    const project = await repo.create(
+      'projects',
+      { locales: { en: { title: 'Oak' }, vi: { title: 'Gỗ sồi' } } },
+      null,
+    )
+    await repo.publish('projects', project.id, 'all', null)
+    await forget('c_projects', project.id, 'vi')
+    await repo.update('projects', project.id, { locales: { en: { title: 'Oak, again' } } }, null)
+    await repo.publish('projects', project.id, ['en'], null)
+    expect(await stale(), 'a publish of another locale').toBe(0)
+
+    await forget('c_projects', project.id, 'vi')
+    await repo.unpublish('projects', project.id, ['en'], null)
+    expect(await liveLocales('c_projects', project.id)).toEqual(['vi'])
+    expect(await stale(), 'an unpublish of another locale').toBe(0)
+  })
+
+  /**
+   * An entry stored without a first publish time (written before the time was kept) gets one on
+   * its next live write: the locale rows that write leaves alone get it too.
+   */
+  it('a live write that sets the first publish time updates the other live locale rows', async () => {
+    const { repo } = setup()
+    const t0 = '2026-01-01T00:00:00.000Z'
+    const seed = (table: string, id: string) => [
+      env.DB.prepare(
+        `INSERT INTO ${table} (id, created_at, updated_at, published_at) VALUES (?, ?, ?, NULL)`,
+      ).bind(id, t0, t0),
+      ...['en', 'vi'].map((locale) =>
+        env.DB.prepare(
+          `INSERT INTO ${table}_locales (entry_id, locale, updated_at, published_at, ` +
+            `${table === 'c_projects' ? 'title' : 'name'}, main__created_at, main__published_at) ` +
+            'VALUES (?, ?, ?, ?, ?, ?, NULL)',
+        ).bind(id, locale, t0, t0, `Old ${locale}`, t0),
+      ),
+    ]
+    await env.DB.batch([
+      ...seed('c_projects', 'old000000001'),
+      ...seed('c_categories', 'old000000002'),
+    ])
+    expect(await stale()).toBe(0)
+
+    await repo.update('categories', 'old000000002', { locales: { en: { name: 'New' } } }, null)
+    await repo.update('projects', 'old000000001', { locales: { en: { title: 'New' } } }, null)
+    await repo.publish('projects', 'old000000001', ['en'], null)
+    const published = await env.DB.prepare(
+      'SELECT COUNT(*) AS n FROM c_projects_locales WHERE main__published_at IS NOT NULL',
+    ).first<{ n: number }>()
+    expect(published?.n).toBe(2)
+    expect(await stale()).toBe(0)
+  })
+})
+
 describe('validation', () => {
   it('enforces required fields on create for collections without drafts', async () => {
     const { repo } = setup()
@@ -348,9 +495,10 @@ describe('collections without drafts', () => {
     const { repo } = setup()
     vi.mocked(newId).mockReturnValueOnce('dupid0000001').mockReturnValueOnce('dupid0000001')
     const first = await repo.create('categories', { locales: { en: { name: 'First' } } }, null)
+    // The counter guard, the batch's first statement, finds rows of an entry that is new.
     await expect(
       repo.create('categories', { locales: { en: { name: 'Second' } } }, null),
-    ).rejects.toThrow(/UNIQUE constraint failed: c_categories\.id/)
+    ).rejects.toThrow(/malformed JSON/)
     expect(await repo.getDocument('categories', first.id)).toEqual(first)
   })
 })

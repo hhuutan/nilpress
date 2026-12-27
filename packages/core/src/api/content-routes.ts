@@ -7,6 +7,7 @@ import { emptyDocument } from '../content/rows'
 import type { EntryInput, EntryView, ListQuery, SummaryQuery, WriteOptions } from '../content/types'
 import { MediaResolver, resolveViewMedia } from '../media/resolver'
 import { type RouteDef, urlFor } from '../site/router'
+import { checkAnonymousList } from './anonymous'
 import { jsonBody } from './body'
 import { type ApiCacheOptions, apiCache } from './cache'
 import { ApiError } from './errors'
@@ -89,7 +90,8 @@ function filterValue(col: ResolvedCollection, name: string, raw: string): Where[
 
 /**
  * The page and filter params of both list modes: `where[…]`, `sort`, `limit`, `offset`, `q`,
- * `ids` (comma-separated; the list follows their order) and `count`.
+ * `ids` (comma-separated; the list follows their order) and `count`. A list in one locale also
+ * takes `after` (`list`); the admin list (`locale=*`) refuses it.
  */
 type PageQuery = Omit<SummaryQuery, 'hasLocale' | 'status' | 'review' | 'missingLocale'>
 
@@ -186,16 +188,31 @@ export function contentRoutes(
   }
 
   const list = async (c: Ctx, col: ResolvedCollection) => {
-    requireRead(c.get('principal'), col)
+    const principal = c.get('principal')
+    requireRead(principal, col)
     if (c.req.query('locale') === ALL_LOCALES) return summaries(c, col)
+    const anonymous = principal.kind === 'anonymous'
     const query: ListQuery = {
       locale: checkLocale(config, c.req.query('locale') ?? config.locales.default),
       version: versionOf(c, col),
       ...pageQuery(c, col),
+      // Without the total, the entry past the page tells `hasNext`.
+      peek: true,
     }
-    // One D1 call: the page, its total, its entries' rows and the media they use.
-    const { items, total, media } = await c.get('repo').listWithMedia(col.name, query)
-    return c.json({ items: await apiViews(c, config, col, items, query.locale, media), total })
+    const after = c.req.query('after')
+    if (after !== undefined) query.after = after
+    if (anonymous) {
+      checkAnonymousList(col, query, config.locales.default)
+      // Counting reads every match, so an anonymous list never does.
+      query.count = false
+      // In a language that falls back, a search page may end early, with next to go on from there.
+      if (query.q !== undefined) query.search = 'cursor'
+    }
+    // One D1 call: the page, its total (signed in), its entries' rows and the media they use.
+    const page = await c.get('repo').listWithMedia(col.name, query)
+    const items = await apiViews(c, config, col, page.items, query.locale, page.media)
+    if (anonymous) return c.json({ items, hasNext: page.hasNext, next: page.next })
+    return c.json({ items, total: page.total, hasNext: page.hasNext, next: page.next })
   }
 
   /** The admin list (`locale=*`): summaries of every entry, draft overlaid on live. */
@@ -204,6 +221,9 @@ export function contentRoutes(
     const version = c.req.query('version')
     if (version !== undefined && version !== 'draft') {
       throw badRequest('locale=* lists drafts: version must be "draft"')
+    }
+    if (c.req.query('after') !== undefined) {
+      throw badRequest('after is not available with locale=*: page the admin list with offset')
     }
     const query: SummaryQuery = pageQuery(c, col)
     const hasLocale = c.req.query('hasLocale')

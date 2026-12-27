@@ -556,6 +556,22 @@ function routePath(
   return `${raw}/`
 }
 
+/**
+ * The CLI's copy of `FREE_LIST_MAX_PAGE` (`@nilpress/core`): the highest numbered page a theme
+ * list shows on Workers Free. The CLI never imports core at run time; a test keeps the copy in
+ * step.
+ */
+export const FREE_LIST_MAX_PAGE = 11
+
+/**
+ * The numbered pages a list of `total` entries shows at `perPage` a page: at least 1, and on
+ * Workers Free at most `FREE_LIST_MAX_PAGE` (a page past it answers 404).
+ */
+export function listPageCount(total: number, perPage: number, platform: 'free' | 'paid'): number {
+  const pages = Math.max(1, Math.ceil(total / perPage))
+  return platform === 'free' ? Math.min(pages, FREE_LIST_MAX_PAGE) : pages
+}
+
 /** One run of the suite: its fixtures, its requests and what it saw. */
 class Suite {
   readonly paths: {
@@ -576,7 +592,10 @@ class Suite {
   mediaPath: string | null = null
   /** The origin that serves media when it is not the site's (a media domain). */
   mediaDomain: string | null = null
-  /** How many pages the collection's list has (null when the site did not count). */
+  /**
+   * How many numbered pages the collection's list has, within the Free page cap (null when the
+   * site did not count).
+   */
   listPages: number | null = null
   /** Entries per page of the collection's list route. */
   readonly perPage: number
@@ -732,7 +751,7 @@ class Suite {
       })
       const page = list.body as { items?: unknown[]; total?: unknown } | null
       if (list.status === 200 && typeof page?.total === 'number') {
-        this.listPages = Math.max(1, Math.ceil(page.total / this.perPage))
+        this.listPages = listPageCount(page.total, this.perPage, this.project.config.platform)
       }
       const id = idOf(page?.items?.[0])
       if (this.opts.search === undefined) {

@@ -59,9 +59,10 @@ async function walk(
  * - `POST /system/reindex`: rebuild the FTS rows of collections with searchable fields;
  * - `POST /system/paths/reconcile`: re-sync the path index (and its redirects) of collections
  *   with an item route, e.g. after a route changed;
+ * - `POST /system/counters/recount`: count the entries of collections into their counters again;
  * - `POST /system/cache/purge`: purge every cached page (`<host>:all`).
  *
- * The first two take `{ collection?, cursor? }` and answer `{ processed, cursor }`: call again
+ * The first three take `{ collection?, cursor? }` and answer `{ processed, cursor }`: call again
  * with the cursor until it is `null`.
  */
 export function maintenanceRoutes(
@@ -75,6 +76,7 @@ export function maintenanceRoutes(
   const all = [...config.collections.values()].map((c) => c.name).sort()
   const searchable = all.filter((name) => config.collections.get(name)?.tables.fts !== null)
   const routed = all.filter((name) => indexedSlugField(config, opts.routes, name) !== null)
+  const counted = all.filter((name) => config.collections.get(name)?.singleton === false)
 
   const app = new Hono<NilpressAppEnv>()
   app.post('/system/reindex', async (c) => {
@@ -97,6 +99,16 @@ export function maintenanceRoutes(
     return c.json(
       await walk(body, routed, (col, cursor) =>
         index.reconcileBatch(col, cursor, { limit: config.limits.maintenanceBatch }),
+      ),
+    )
+  })
+  app.post('/system/counters/recount', async (c) => {
+    requirePermission(c.get('principal'), 'settings.manage')
+    const repo = c.get('repo')
+    const body = await optionalJsonBody(c)
+    return c.json(
+      await walk(body, counted, (col, cursor) =>
+        repo.recountBatch(col, cursor, { limit: config.limits.maintenanceBatch }),
       ),
     )
   })

@@ -101,7 +101,7 @@ first release's notes, and run them on the staging site first if it was deployed
 
 Set `NILPRESS_TOKEN` to an API token of the staging site with `settings.manage` (and the rights
 of the measured collection, `projects` in the starter, and of the form). `nilpress bench`,
-`reindex`, `paths reconcile` and `cache purge` send that token (and `bench --login` the owner's
+`reindex`, `counters recount`, `paths reconcile` and `cache purge` send that token (and `bench --login` the owner's
 key) to `site.url` unless `--url` is given, and the starter's `site.url` is
 `https://www.example.com`: pass `--url https://<staging host>` to every one of them, as below. In
 the staging copy of `examples/starter`, set `site.url` to the staging origin (purges and the edge
